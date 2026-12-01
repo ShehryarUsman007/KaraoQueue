@@ -18,7 +18,7 @@ So far it has been tested on **Fedora 45 Workstation** and **Windows 11**. The o
 
 - Pick tonight's singers from a saved list and shuffle the order (Fisher–Yates shuffle).
 - **Next / Previous** move through the turns; the current singer is highlighted in a scrollable list.
-- **Late singers** are inserted right after whoever is singing, but skipped until the next round starts.
+- **Late singers** are inserted right before whoever is singing, so they are skipped for the rest of this round and sing from the next round.
 - **Add / Remove** open an alphabetical checklist of names. The first add of the night shuffles automatically; a **Shuffle** button for reshuffling later can be turned on in Options.
 - **Options → Settings** lets you set the RGB colours of the button text, background gradient, highlight and names, make the button and name text bigger or smaller, and turn the Shuffle button on or off.
 - **Options → Edit File** opens the saved singer list (one name per line) in your default text editor.
