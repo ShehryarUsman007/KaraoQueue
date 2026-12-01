@@ -115,8 +115,8 @@ public class Selector
     /// <summary>
     /// Add singers to the rotation.
     /// If nobody is in the rotation yet, the new singers are shuffled to make the first round.
-    /// Otherwise they are shuffled among themselves and inserted after the current singer (behind any
-    /// late singers already waiting there), and skipped until the next round.
+    /// Otherwise they are shuffled among themselves and inserted before the current singer (after any
+    /// earlier late singers), and skipped until the next round.
     /// </summary>
     public void InsertSingers(IEnumerable<string> singers)
     {
@@ -136,15 +136,10 @@ public class Selector
         //late singers added together are shuffled among themselves
         Rng.Shuffle(CollectionsMarshal.AsSpan(toAdd));
 
-        //they go after whoever is singing AND after any late singers already waiting there,
-        //so earlier arrivals keep their place in the queue
-        int insertAt = _index + 1;
-        while (insertAt < _currentRound.Count && _nextRound.Contains(_currentRound[insertAt]))
-        {
-            insertAt++;
-        }
-
+        //they go right before whoever is singing (after earlier late arrivals) and sing from the next round
+        int insertAt = Math.Max(_index, 0);
         _currentRound.InsertRange(insertAt, toAdd);
+        if (_index >= 0) _index += toAdd.Count;   //the current singer moved down
         _nextRound.AddRange(toAdd);
         _present.UnionWith(toAdd);
     }

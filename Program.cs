@@ -661,7 +661,7 @@ public class Program:Application
 
     /// <summary>
     /// Add: pick saved singers who aren't in the rotation yet (alphabetical).
-    /// The first add of the night shuffles automatically. After that, new singers go in after the
+    /// The first add of the night shuffles automatically. After that, new singers go in before the
     /// current singer; a Shuffle button is only there if it's turned on in Options.
     /// </summary>
     private void OpenAddMenu()
