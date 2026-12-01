@@ -535,7 +535,6 @@ public class Program:Application
                 FontSize = _settings.NameFontSize,
                 FontWeight = isCurrent ? FontWeights.Bold : FontWeights.Normal,
                 FontStyle = isWaiting ? FontStyle.Italic : FontStyle.Normal,
-                Opacity = isWaiting ? 0.6 : 1,          //late singers are dimmed
             };
 
             Border row = new Border()
@@ -706,9 +705,9 @@ public class Program:Application
     /// <summary>Options: R, G, B boxes (0-255) for each colour, + / - for the text sizes, Shuffle on/off.</summary>
     private void OpenOptionsMenu()
     {
-        Grid form = new Grid() { RowSpacing = 10, ColumnSpacing = 10 };
+        Grid form = new Grid() { RowSpacing = 10, ColumnSpacing = 6 };
         form.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        for (int c = 0; c < 3; c++)
+        for (int c = 0; c < 4; c++)
         {
             form.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         }
@@ -735,23 +734,23 @@ public class Program:Application
             return form.RowDefinitions.Count - 1;
         }
 
-        //header row: R G B
+        //header row: R G B A (A = alpha: 0 invisible, 255 solid)
         int headerRow = AddRow();
-        string[] headers = { "R", "G", "B" };
-        for (int c = 0; c < 3; c++)
+        string[] headers = { "R", "G", "B", "A" };
+        for (int c = 0; c < 4; c++)
         {
             Label(headers[c], headerRow, c + 1).HorizontalAlignment = HorizontalAlignment.Center;
         }
 
-        //one row per colour; returns a function that reads the boxes back as a colour
-        Func<byte, Color> AddColorRow(string label, Color current)
+        //one row per colour (A box only if the alpha is editable); returns a function that reads the boxes back as a colour
+        Func<Color> AddColorRow(string label, Color current, bool editAlpha = true)
         {
             int row = AddRow();
             Label(label, row, 0);
 
-            byte[] values = { current.R, current.G, current.B };
-            NumberBox[] boxes = new NumberBox[3];
-            for (int c = 0; c < 3; c++)
+            byte[] values = { current.R, current.G, current.B, current.A };
+            NumberBox[] boxes = new NumberBox[editAlpha ? 4 : 3];
+            for (int c = 0; c < boxes.Length; c++)
             {
                 boxes[c] = new NumberBox()
                 {
@@ -759,6 +758,8 @@ public class Program:Application
                     Minimum = 0,
                     Maximum = 255,
                     FontSize = 18,
+                    Padding = new Thickness(4, 5, 4, 6),     //slim padding so 4 boxes (R, G, B, A) fit 3-digit numbers
+                    MinWidth = 0,
                     ValidationMode = NumberBoxValidationMode.InvalidInputOverwritten,
                 };
                 Grid.SetRow(boxes[c], row);
@@ -768,7 +769,7 @@ public class Program:Application
 
             //empty or invalid boxes count as 0; anything else is clamped to 0-255
             byte ReadBox(NumberBox box) => double.IsNaN(box.Value) ? (byte)0 : (byte)Math.Clamp(Math.Round(box.Value), 0, 255);
-            return alpha => Color.FromArgb(alpha, ReadBox(boxes[0]), ReadBox(boxes[1]), ReadBox(boxes[2]));
+            return () => Color.FromArgb(editAlpha ? ReadBox(boxes[3]) : current.A, ReadBox(boxes[0]), ReadBox(boxes[1]), ReadBox(boxes[2]));
         }
 
         //one row per text size: [-] size [+], stopping at the limits; returns a function that reads the size
@@ -804,11 +805,11 @@ public class Program:Application
             return () => size;
         }
 
-        Func<byte, Color> buttonText = AddColorRow("Button text", _settings.ButtonText);
-        Func<byte, Color> gradient   = AddColorRow("Gradient", _settings.Gradient);
-        Func<byte, Color> highlight  = AddColorRow("Current singer", _settings.Highlight);
-        Func<byte, Color> nameText   = AddColorRow("This round text", _settings.NameText);
-        Func<byte, Color> nextRound  = AddColorRow("Next round text", _settings.NextRoundText);
+        Func<Color> buttonText = AddColorRow("Button text", _settings.ButtonText);
+        Func<Color> gradient   = AddColorRow("Gradient", _settings.Gradient, editAlpha: false);
+        Func<Color> highlight  = AddColorRow("Current singer", _settings.Highlight);
+        Func<Color> nameText   = AddColorRow("This round text", _settings.NameText);
+        Func<Color> nextRound  = AddColorRow("Next round text", _settings.NextRoundText);
 
         Func<int> buttonSize = AddSizeRow("Button text size", _settings.ButtonFontSize,
                                           AppSettings.MinButtonFontSize, AppSettings.MaxButtonFontSize);
@@ -829,11 +830,11 @@ public class Program:Application
         ShowMenu("Settings", form,
             ("Apply", () =>
             {
-                _settings.ButtonText     = buttonText(AppSettings.ButtonTextAlpha);
-                _settings.Gradient       = gradient(AppSettings.GradientAlpha);
-                _settings.Highlight      = highlight(AppSettings.HighlightAlpha);
-                _settings.NameText       = nameText(AppSettings.NameTextAlpha);
-                _settings.NextRoundText  = nextRound(AppSettings.NextRoundTextAlpha);
+                _settings.ButtonText     = buttonText();
+                _settings.Gradient       = gradient();
+                _settings.Highlight      = highlight();
+                _settings.NameText       = nameText();
+                _settings.NextRoundText  = nextRound();
                 _settings.ButtonFontSize = buttonSize();
                 _settings.NameFontSize   = nameSize();
                 _settings.ShowShuffle    = showShuffle.IsChecked == true;

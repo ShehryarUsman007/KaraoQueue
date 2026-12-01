@@ -5,17 +5,17 @@ namespace Singer_Selector;
 /// <summary>
 /// The settings the user can change in the Options menu (colours, text sizes, the Shuffle button)
 /// plus where the window was last closed.
-/// Only R, G and B are editable for colours; every alpha (A) value is fixed.
+/// Colours have editable R, G, B and alpha (A, transparency); only the gradient's alpha is fixed.
 /// Saved next to the singers file as settings.txt so they survive restarts.
 /// </summary>
 public class AppSettings
 {
-    //fixed alpha values
+    //default alpha values (0 = invisible, 255 = solid); the gradient's is fixed
     public const byte ButtonTextAlpha = 255;
     public const byte GradientAlpha = 255;
     public const byte HighlightAlpha = 140;     //see-through so the gradient shows behind the highlight
     public const byte NameTextAlpha = 255;
-    public const byte NextRoundTextAlpha = 255;  //next-round names are drawn at 60% opacity, close to the highlight's 140/255
+    public const byte NextRoundTextAlpha = 153;  //60% see-through, close to the highlight's 140
 
     //text size limits for the + / - buttons in Options
     public const int MinButtonFontSize = 14;
@@ -92,23 +92,24 @@ public class AppSettings
                 continue;
             }
 
-            //colours: three numbers 0-255
-            string[] rgb = parts[1].Split(',');
-            if (rgb.Length != 3
-                || !byte.TryParse(rgb[0], out byte r)
-                || !byte.TryParse(rgb[1], out byte g)
-                || !byte.TryParse(rgb[2], out byte b))
+            //colours: R,G,B or R,G,B,A (0-255 each); without A the colour keeps its current alpha
+            string[] rgba = parts[1].Split(',');
+            if (rgba.Length < 3 || rgba.Length > 4
+                || !byte.TryParse(rgba[0], out byte r)
+                || !byte.TryParse(rgba[1], out byte g)
+                || !byte.TryParse(rgba[2], out byte b))
             {
                 continue;
             }
+            byte? a = rgba.Length == 4 && byte.TryParse(rgba[3], out byte parsedA) ? parsedA : null;
 
             switch (key)
             {
-                case "ButtonText": ButtonText = Color.FromArgb(ButtonTextAlpha, r, g, b); break;
-                case "Gradient":   Gradient   = Color.FromArgb(GradientAlpha, r, g, b);   break;
-                case "Highlight":  Highlight  = Color.FromArgb(HighlightAlpha, r, g, b);  break;
-                case "NameText":   NameText   = Color.FromArgb(NameTextAlpha, r, g, b);   break;
-                case "NextRoundText": NextRoundText = Color.FromArgb(NextRoundTextAlpha, r, g, b); break;
+                case "ButtonText":    ButtonText    = Color.FromArgb(a ?? ButtonText.A, r, g, b);    break;
+                case "Gradient":      Gradient      = Color.FromArgb(GradientAlpha, r, g, b);        break;
+                case "Highlight":     Highlight     = Color.FromArgb(a ?? Highlight.A, r, g, b);     break;
+                case "NameText":      NameText      = Color.FromArgb(a ?? NameText.A, r, g, b);      break;
+                case "NextRoundText": NextRoundText = Color.FromArgb(a ?? NextRoundText.A, r, g, b); break;
             }
         }
     }
@@ -119,11 +120,11 @@ public class AppSettings
         Directory.CreateDirectory(Path.GetDirectoryName(_fileName)!);
         List<string> lines = new List<string>
         {
-            $"ButtonText={ButtonText.R},{ButtonText.G},{ButtonText.B}",
+            $"ButtonText={ButtonText.R},{ButtonText.G},{ButtonText.B},{ButtonText.A}",
             $"Gradient={Gradient.R},{Gradient.G},{Gradient.B}",
-            $"Highlight={Highlight.R},{Highlight.G},{Highlight.B}",
-            $"NameText={NameText.R},{NameText.G},{NameText.B}",
-            $"NextRoundText={NextRoundText.R},{NextRoundText.G},{NextRoundText.B}",
+            $"Highlight={Highlight.R},{Highlight.G},{Highlight.B},{Highlight.A}",
+            $"NameText={NameText.R},{NameText.G},{NameText.B},{NameText.A}",
+            $"NextRoundText={NextRoundText.R},{NextRoundText.G},{NextRoundText.B},{NextRoundText.A}",
             $"ButtonFontSize={ButtonFontSize}",
             $"NameFontSize={NameFontSize}",
             $"ShowShuffle={ShowShuffle}",
