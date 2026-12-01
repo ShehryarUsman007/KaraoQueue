@@ -15,6 +15,7 @@ public class AppSettings
     public const byte GradientAlpha = 255;
     public const byte HighlightAlpha = 140;     //see-through so the gradient shows behind the highlight
     public const byte NameTextAlpha = 255;
+    public const byte NextRoundTextAlpha = 255;  //next-round names are drawn at 60% opacity, close to the highlight's 140/255
 
     //text size limits for the + / - buttons in Options
     public const int MinButtonFontSize = 14;
@@ -27,7 +28,8 @@ public class AppSettings
     public Color ButtonText = Color.FromArgb(ButtonTextAlpha, 247, 236, 8);
     public Color Gradient = Color.FromArgb(GradientAlpha, 255, 0, 0);
     public Color Highlight = Color.FromArgb(HighlightAlpha, 247, 236, 8);
-    public Color NameText = Color.FromArgb(NameTextAlpha, 255, 255, 255);
+    public Color NameText = Color.FromArgb(NameTextAlpha, 255, 255, 255);          //names in this round
+    public Color NextRoundText = Color.FromArgb(NextRoundTextAlpha, 247, 236, 8);  //names waiting for the next round (same yellow as the highlight)
 
     //editable text sizes
     public int ButtonFontSize = 26;
@@ -106,6 +108,7 @@ public class AppSettings
                 case "Gradient":   Gradient   = Color.FromArgb(GradientAlpha, r, g, b);   break;
                 case "Highlight":  Highlight  = Color.FromArgb(HighlightAlpha, r, g, b);  break;
                 case "NameText":   NameText   = Color.FromArgb(NameTextAlpha, r, g, b);   break;
+                case "NextRoundText": NextRoundText = Color.FromArgb(NextRoundTextAlpha, r, g, b); break;
             }
         }
     }
@@ -120,6 +123,7 @@ public class AppSettings
             $"Gradient={Gradient.R},{Gradient.G},{Gradient.B}",
             $"Highlight={Highlight.R},{Highlight.G},{Highlight.B}",
             $"NameText={NameText.R},{NameText.G},{NameText.B}",
+            $"NextRoundText={NextRoundText.R},{NextRoundText.G},{NextRoundText.B}",
             $"ButtonFontSize={ButtonFontSize}",
             $"NameFontSize={NameFontSize}",
             $"ShowShuffle={ShowShuffle}",

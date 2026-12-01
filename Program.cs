@@ -531,7 +531,7 @@ public class Program:Application
             TextBlock name = new TextBlock()
             {
                 Text = $"{i + 1}.\t{order[i]}" + (isWaiting ? "   (next round)" : ""),
-                Foreground = new SolidColorBrush(_settings.NameText),
+                Foreground = new SolidColorBrush(isWaiting ? _settings.NextRoundText : _settings.NameText),
                 FontSize = _settings.NameFontSize,
                 FontWeight = isCurrent ? FontWeights.Bold : FontWeights.Normal,
                 FontStyle = isWaiting ? FontStyle.Italic : FontStyle.Normal,
@@ -807,7 +807,8 @@ public class Program:Application
         Func<byte, Color> buttonText = AddColorRow("Button text", _settings.ButtonText);
         Func<byte, Color> gradient   = AddColorRow("Gradient", _settings.Gradient);
         Func<byte, Color> highlight  = AddColorRow("Current singer", _settings.Highlight);
-        Func<byte, Color> nameText   = AddColorRow("Name text", _settings.NameText);
+        Func<byte, Color> nameText   = AddColorRow("This round text", _settings.NameText);
+        Func<byte, Color> nextRound  = AddColorRow("Next round text", _settings.NextRoundText);
 
         Func<int> buttonSize = AddSizeRow("Button text size", _settings.ButtonFontSize,
                                           AppSettings.MinButtonFontSize, AppSettings.MaxButtonFontSize);
@@ -832,6 +833,7 @@ public class Program:Application
                 _settings.Gradient       = gradient(AppSettings.GradientAlpha);
                 _settings.Highlight      = highlight(AppSettings.HighlightAlpha);
                 _settings.NameText       = nameText(AppSettings.NameTextAlpha);
+                _settings.NextRoundText  = nextRound(AppSettings.NextRoundTextAlpha);
                 _settings.ButtonFontSize = buttonSize();
                 _settings.NameFontSize   = nameSize();
                 _settings.ShowShuffle    = showShuffle.IsChecked == true;
