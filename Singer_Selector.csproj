@@ -9,7 +9,7 @@
 
         <!-- app info (shown in the Windows file properties and used by the installers) -->
         <Product>KaraoQueue</Product>
-        <Version>1.2.4</Version>
+        <Version>1.2.5</Version>
         <!-- program file name: KaraoQueue.exe / KaraoQueue (the project and code keep the Singer_Selector name) -->
         <AssemblyName>KaraoQueue</AssemblyName>
         <RootNamespace>Singer_Selector</RootNamespace>
@@ -23,5 +23,10 @@
         <!-- window/taskbar icon, loaded at startup from next to the program -->
         <None Include="packaging/icon.ico" Link="icon.ico" CopyToOutputDirectory="PreserveNewest" />
         <None Include="packaging/icon.png" Link="icon.png" CopyToOutputDirectory="PreserveNewest" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <!-- D-Bus, for the presentation remote's global shortcuts on Linux (Uno already uses this version) -->
+        <PackageReference Include="Tmds.DBus.Protocol" Version="0.92.0" />
     </ItemGroup>
 </Project>

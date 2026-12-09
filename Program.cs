@@ -11,6 +11,7 @@ using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media.Imaging;
 using SkiaSharp;
 using Uno.UI.Hosting;
+using DBus = Tmds.DBus.Protocol;
 using Windows.Storage;
 using Windows.Storage.Pickers;
 
@@ -157,6 +158,22 @@ public class Program:Application
         _displayWatcher = new DispatcherTimer() { Interval = TimeSpan.FromMilliseconds(500) };
         _displayWatcher.Tick += (_, _) => CheckDisplay(appWindow);
         _displayWatcher.Start();
+
+        StartPresenterKeys();
+    }
+
+    /// <summary>Next button / presenter Page Down: move to the next singer.</summary>
+    private void NextSinger()
+    {
+        _selector.Next();
+        RefreshNames();
+    }
+
+    /// <summary>Previous button / presenter Page Up: move back to the previous singer.</summary>
+    private void PreviousSinger()
+    {
+        _selector.Previous();
+        RefreshNames();
     }
 
     /// <summary>
@@ -394,7 +411,7 @@ public class Program:Application
         Grid.SetRow(next, 10);
         Grid.SetColumn(next, 6);
         Grid.SetColumnSpan(next, 3);
-        next.Click += (_, _) => { _selector.Next(); RefreshNames(); };
+        next.Click += (_, _) => NextSinger();
         elements.Add(next);
 
         //picture in the bottom-left corner (empty until one is chosen in Options)
@@ -412,7 +429,7 @@ public class Program:Application
         Grid.SetRow(prev, 10);
         Grid.SetColumn(prev, 3);
         Grid.SetColumnSpan(prev, 3);
-        prev.Click += (_, _) => { _selector.Previous(); RefreshNames(); };
+        prev.Click += (_, _) => PreviousSinger();
         elements.Add(prev);
 
         TransparentButton options = new TransparentButton("Options", _settings.ButtonText, _settings.ButtonFontSize);
@@ -976,6 +993,356 @@ public class Program:Application
                 Foreground = new SolidColorBrush(Colors.White),
             };
             ShowMenu("Edit File", message, ("OK", () => { }));
+        }
+    }
+
+    // ---------- presentation remote (Page Down / Page Up) ----------
+
+    //Windows virtual-key codes and macOS key codes for the two keys
+    private const int WinPageUp = 0x21, WinPageDown = 0x22;
+    private const long MacPageUp = 0x74, MacPageDown = 0x79;
+
+    //the OS calls these back; keeping them in fields stops the garbage collector from freeing them
+    private static Delegate? _keyCallback;
+    private DBus.DBusConnection? _shortcutsConnection;
+
+    /// <summary>
+    /// Page Down = NextSinger, Page Up = PreviousSinger, whether or not KaraoQueue has focus
+    /// (presentation remotes send these keys). KaraoQueue takes the keys: while it runs, other apps don't get them.
+    /// Windows: a keyboard hook. macOS: a key tap (asks once for Accessibility permission).
+    /// Linux: the desktop's global shortcuts (GNOME asks once to allow them).
+    /// </summary>
+    private void StartPresenterKeys()
+    {
+        //the hooks run on their own thread; the singer list may only be changed on the UI thread
+        Action next = () => _window?.DispatcherQueue.TryEnqueue(NextSinger);
+        Action previous = () => _window?.DispatcherQueue.TryEnqueue(PreviousSinger);
+
+        try
+        {
+            if (OperatingSystem.IsWindows()) StartWindowsKeyHook(next, previous);
+            else if (OperatingSystem.IsMacOS()) StartMacKeyTap(next, previous);
+            else if (OperatingSystem.IsLinux()) _ = StartLinuxShortcutsAsync(next, previous);
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"Presenter keys unavailable: {ex}");
+        }
+    }
+
+    // Windows: low-level keyboard hook -------------------------------------------------
+
+    private delegate IntPtr LowLevelKeyboardProc(int nCode, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr SetWindowsHookExW(int idHook, LowLevelKeyboardProc callback, IntPtr module, uint threadId);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr CallNextHookEx(IntPtr hook, int nCode, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    private static extern int GetMessageW(out WinMessage message, IntPtr window, uint filterMin, uint filterMax);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr GetModuleHandleW(string? moduleName);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WinMessage
+    {
+        public IntPtr Window;
+        public uint Message;
+        public UIntPtr WParam;
+        public IntPtr LParam;
+        public uint Time;
+        public int X;
+        public int Y;
+        public uint Private;
+    }
+
+    private static void StartWindowsKeyHook(Action next, Action previous)
+    {
+        Thread thread = new Thread(() =>
+        {
+            const int WH_KEYBOARD_LL = 13, WM_KEYDOWN = 0x0100, WM_SYSKEYDOWN = 0x0104;
+            LowLevelKeyboardProc callback = (nCode, wParam, lParam) =>
+            {
+                if (nCode >= 0)
+                {
+                    int key = Marshal.ReadInt32(lParam);    //first field of KBDLLHOOKSTRUCT = virtual-key code
+                    if (key == WinPageDown || key == WinPageUp)
+                    {
+                        int message = (int)wParam;
+                        if (message == WM_KEYDOWN || message == WM_SYSKEYDOWN)
+                        {
+                            (key == WinPageDown ? next : previous)();
+                        }
+                        return 1;      //swallow the key (down and up) so other apps don't get it
+                    }
+                }
+                return CallNextHookEx(IntPtr.Zero, nCode, wParam, lParam);
+            };
+            _keyCallback = callback;
+            SetWindowsHookExW(WH_KEYBOARD_LL, callback, GetModuleHandleW(null), 0);
+
+            //the hook is only called while this thread waits for messages
+            while (GetMessageW(out _, IntPtr.Zero, 0, 0) > 0) { }
+        })
+        { IsBackground = true, Name = "Presenter keys" };
+        thread.Start();
+    }
+
+    // macOS: Quartz event tap ----------------------------------------------------------
+
+    private const string CoreGraphics = "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics";
+    private const string CoreFoundation = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation";
+    private const string ApplicationServices = "/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices";
+
+    private delegate IntPtr EventTapCallback(IntPtr proxy, uint type, IntPtr keyEvent, IntPtr userInfo);
+
+    [DllImport(CoreGraphics)]
+    private static extern IntPtr CGEventTapCreate(uint tap, uint place, uint options, ulong eventsOfInterest, EventTapCallback callback, IntPtr userInfo);
+
+    [DllImport(CoreGraphics)]
+    private static extern long CGEventGetIntegerValueField(IntPtr keyEvent, uint field);
+
+    [DllImport(CoreGraphics)]
+    private static extern void CGEventTapEnable(IntPtr tap, bool enable);
+
+    [DllImport(CoreFoundation)]
+    private static extern IntPtr CFMachPortCreateRunLoopSource(IntPtr allocator, IntPtr port, nint order);
+
+    [DllImport(CoreFoundation)]
+    private static extern IntPtr CFRunLoopGetCurrent();
+
+    [DllImport(CoreFoundation)]
+    private static extern void CFRunLoopAddSource(IntPtr runLoop, IntPtr source, IntPtr mode);
+
+    [DllImport(CoreFoundation)]
+    private static extern void CFRunLoopRun();
+
+    [DllImport(CoreFoundation)]
+    private static extern IntPtr CFDictionaryCreate(IntPtr allocator, IntPtr[] keys, IntPtr[] values, nint count, IntPtr keyCallBacks, IntPtr valueCallBacks);
+
+    [DllImport(ApplicationServices)]
+    private static extern bool AXIsProcessTrustedWithOptions(IntPtr options);
+
+    private static void StartMacKeyTap(Action next, Action previous)
+    {
+        Thread thread = new Thread(() =>
+        {
+            const uint SessionTap = 1, InsertAtHead = 0, CanChangeEvents = 0, KeycodeField = 9;
+            const uint KeyDown = 10, KeyUp = 11, DisabledByTimeout = 0xFFFFFFFE, DisabledByUser = 0xFFFFFFFF;
+
+            IntPtr tap = IntPtr.Zero;
+            EventTapCallback callback = (proxy, type, keyEvent, userInfo) =>
+            {
+                if (type == DisabledByTimeout || type == DisabledByUser)
+                {
+                    CGEventTapEnable(tap, true);     //macOS switches a slow tap off; switch it back on
+                    return keyEvent;
+                }
+                long key = CGEventGetIntegerValueField(keyEvent, KeycodeField);
+                if (key == MacPageDown || key == MacPageUp)
+                {
+                    if (type == KeyDown) (key == MacPageDown ? next : previous)();
+                    return IntPtr.Zero;     //swallow the key so other apps don't get it
+                }
+                return keyEvent;
+            };
+            _keyCallback = callback;
+
+            //needs Accessibility permission: ask once, then keep trying until it's given
+            AskMacAccessibility();
+            ulong mask = (1UL << (int)KeyDown) | (1UL << (int)KeyUp);
+            while ((tap = CGEventTapCreate(SessionTap, InsertAtHead, CanChangeEvents, mask, callback, IntPtr.Zero)) == IntPtr.Zero)
+            {
+                Thread.Sleep(2000);
+            }
+
+            IntPtr coreFoundation = NativeLibrary.Load(CoreFoundation);
+            IntPtr commonModes = Marshal.ReadIntPtr(NativeLibrary.GetExport(coreFoundation, "kCFRunLoopCommonModes"));
+            CFRunLoopAddSource(CFRunLoopGetCurrent(), CFMachPortCreateRunLoopSource(IntPtr.Zero, tap, 0), commonModes);
+            CGEventTapEnable(tap, true);
+            CFRunLoopRun();     //the tap is only called while this thread's run loop runs
+        })
+        { IsBackground = true, Name = "Presenter keys" };
+        thread.Start();
+    }
+
+    /// <summary>Show macOS's "allow KaraoQueue to control this computer" prompt if permission isn't given yet.</summary>
+    private static void AskMacAccessibility()
+    {
+        IntPtr appServices = NativeLibrary.Load(ApplicationServices);
+        IntPtr coreFoundation = NativeLibrary.Load(CoreFoundation);
+        IntPtr promptKey = Marshal.ReadIntPtr(NativeLibrary.GetExport(appServices, "kAXTrustedCheckOptionPrompt"));
+        IntPtr yes = Marshal.ReadIntPtr(NativeLibrary.GetExport(coreFoundation, "kCFBooleanTrue"));
+        IntPtr options = CFDictionaryCreate(IntPtr.Zero, new[] { promptKey }, new[] { yes }, 1,
+            NativeLibrary.GetExport(coreFoundation, "kCFTypeDictionaryKeyCallBacks"),
+            NativeLibrary.GetExport(coreFoundation, "kCFTypeDictionaryValueCallBacks"));
+        AXIsProcessTrustedWithOptions(options);
+    }
+
+    // Linux: desktop global shortcuts (xdg-desktop-portal) ----------------------------
+
+    /// <summary>
+    /// Write ~/.local/share/applications/karaoqueue.desktop (hidden from the app menu) so the desktop knows
+    /// the app id "karaoqueue". Returns false if it couldn't be written.
+    /// </summary>
+    private static bool WriteDesktopFile()
+    {
+        try
+        {
+            string dataHome = Environment.GetEnvironmentVariable("XDG_DATA_HOME") is { Length: > 0 } xdg
+                ? xdg
+                : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "share");
+            string file = Path.Combine(dataHome, "applications", "karaoqueue.desktop");
+            string program = Environment.GetEnvironmentVariable("APPIMAGE") ?? Environment.ProcessPath!;   //the AppImage file itself, if run as one
+            string icon = Path.Combine(AppContext.BaseDirectory, "icon.png");
+
+            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+            File.WriteAllText(file, string.Join("\n",
+                "[Desktop Entry]",
+                "Type=Application",
+                "Name=KaraoQueue",
+                "Comment=Shuffle and track the karaoke singer rotation",
+                $"Exec=\"{program}\"",
+                $"Icon={icon}",
+                "Terminal=false",
+                "NoDisplay=true",
+                "StartupWMClass=KaraoQueue",
+                ""));
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    //writes a D-Bus call's arguments (by ref: MessageWriter is a struct, a copy would lose what's written)
+    private delegate void WriteArgs(ref DBus.MessageWriter writer);
+
+    private async Task StartLinuxShortcutsAsync(Action next, Action previous)
+    {
+        const string Portal = "org.freedesktop.portal.Desktop";
+        const string PortalPath = "/org/freedesktop/portal/desktop";
+        const string Shortcuts = "org.freedesktop.portal.GlobalShortcuts";
+
+        try
+        {
+            DBus.DBusConnection connection = new DBus.DBusConnection(DBus.DBusAddress.Session!);
+            await connection.ConnectAsync();
+            _shortcutsConnection = connection;
+            string sender = connection.UniqueName!.TrimStart(':').Replace('.', '_');
+
+            //send a method call to the portal
+            async Task Call(string @interface, string member, string signature, WriteArgs writeArgs)
+            {
+                DBus.MessageBuffer message = BuildMessage();
+                await connection.CallMethodAsync(message);
+
+                DBus.MessageBuffer BuildMessage()
+                {
+                    DBus.MessageWriter writer = connection.GetMessageWriter();
+                    writer.WriteMethodCallHeader(Portal, PortalPath, @interface, member, signature, DBus.MessageFlags.None);
+                    writeArgs(ref writer);
+                    return writer.CreateMessage();
+                }
+            }
+
+            //the portal answers later with a Response signal on a "request" path named after our token
+            async Task<Dictionary<string, DBus.VariantValue>> Request(string member, string signature, string token, WriteArgs writeArgs)
+            {
+                TaskCompletionSource<Dictionary<string, DBus.VariantValue>> answer = new TaskCompletionSource<Dictionary<string, DBus.VariantValue>>();
+                using IDisposable watch = await connection.WatchSignalAsync(Portal, $"{PortalPath}/request/{sender}/{token}",
+                    "org.freedesktop.portal.Request", "Response",
+                    (message, _) =>
+                    {
+                        DBus.Reader reader = message.GetBodyReader();
+                        uint code = reader.ReadUInt32();
+                        return (code, results: reader.ReadDictionaryOfStringToVariantValue());
+                    },
+                    (ex, response) =>
+                    {
+                        if (ex != null) answer.TrySetException(ex);
+                        else if (response.code != 0) answer.TrySetException(new Exception($"{member} was refused (code {response.code})"));
+                        else answer.TrySetResult(response.results);
+                    },
+                    null, false, DBus.ObserverFlags.None);
+                await Call(Shortcuts, member, signature, writeArgs);
+                return await answer.Task;
+            }
+
+            //say which app this is. The desktop only accepts "karaoqueue" if karaoqueue.desktop is installed:
+            //the .rpm/.deb install it; for the AppImage (or a dev build) write a hidden one and try again.
+            //Older systems don't have Register at all, which is fine.
+            async Task Register() => await Call("org.freedesktop.host.portal.Registry", "Register", "sa{sv}", (ref DBus.MessageWriter w) =>
+            {
+                w.WriteString("karaoqueue");
+                w.WriteDictionary(new Dictionary<string, DBus.VariantValue>());
+            });
+            try
+            {
+                await Register();
+            }
+            catch (DBus.DBusErrorReplyException ex) when (ex.Message.Contains("App info not found") && WriteDesktopFile())
+            {
+                await Task.Delay(1000);     //give the desktop a moment to notice the new file
+                try { await Register(); } catch (DBus.DBusErrorReplyException) { }
+            }
+            catch (DBus.DBusErrorReplyException) { }
+
+            Dictionary<string, DBus.VariantValue> session = await Request("CreateSession", "a{sv}", "karaoqueue_session", (ref DBus.MessageWriter w) =>
+                w.WriteDictionary(new Dictionary<string, DBus.VariantValue>
+                {
+                    ["handle_token"] = "karaoqueue_session",
+                    ["session_handle_token"] = "karaoqueue",
+                }));
+            string sessionPath = session["session_handle"].GetString();
+
+            //Page Down / Page Up pressed anywhere → Activated signal with the shortcut's id
+            await connection.WatchSignalAsync(Portal, PortalPath, Shortcuts, "Activated",
+                (message, _) =>
+                {
+                    DBus.Reader reader = message.GetBodyReader();
+                    reader.ReadObjectPathAsString();
+                    return reader.ReadString();
+                },
+                (ex, id) =>
+                {
+                    if (ex != null) return;
+                    if (id == "next") next();
+                    else if (id == "previous") previous();
+                },
+                null, false, DBus.ObserverFlags.None);
+
+            //ask for the two shortcuts (GNOME shows an "allow" dialog the first time)
+            await Request("BindShortcuts", "oa(sa{sv})sa{sv}", "karaoqueue_bind", (ref DBus.MessageWriter w) =>
+            {
+                w.WriteObjectPath(sessionPath);
+                DBus.ArrayStart list = w.WriteArrayStart(DBus.DBusType.Struct);
+                foreach ((string id, string description, string key) in new[]
+                         {
+                             ("next", "Next singer", "Page_Down"),
+                             ("previous", "Previous singer", "Page_Up"),
+                         })
+                {
+                    w.WriteStructureStart();
+                    w.WriteString(id);
+                    w.WriteDictionary(new Dictionary<string, DBus.VariantValue>
+                    {
+                        ["description"] = description,
+                        ["preferred_trigger"] = key,
+                    });
+                }
+                w.WriteArrayEnd(list);
+                w.WriteString("");      //no parent window
+                w.WriteDictionary(new Dictionary<string, DBus.VariantValue> { ["handle_token"] = "karaoqueue_bind" });
+            });
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"Global shortcuts unavailable: {ex}");
         }
     }
 }
