@@ -1078,7 +1078,8 @@ public class Program:Application
     /// and in those menus down/up move through the names, Tab ticks/unticks, hold down = Add/Remove, hold up = Cancel.
     /// Linux: reads the remote itself (needs the udev rule the .rpm/.deb install), so the real keyboard keeps all its keys;
     ///        without the rule it falls back to the desktop's global shortcuts (Page Down / Page Up only, GNOME asks once).
-    /// Windows: keyboard hook takes Page Down / Page Up; Raw Input picks the hold and Tab keys from the remote only.
+    /// Windows: keyboard hook takes Page Down / Page Up while another app is in front; Raw Input picks the hold and Tab keys
+    ///          from the remote only, and its Page Down / Page Up while KaraoQueue is in front (the hook isn't called then).
     /// macOS: key tap takes Page Down / Page Up (Accessibility permission); the remote is read through IOKit (Input Monitoring).
     /// </summary>
     private void StartPresenterKeys()
@@ -1283,7 +1284,12 @@ public class Program:Application
 
     private static void StartWindowsKeyHook(Action<RemoteKey> press)
     {
-        try { File.WriteAllText(WindowsRemoteLog, ""); } catch (Exception) { }
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(WindowsRemoteLog)!);
+            File.WriteAllText(WindowsRemoteLog, "");
+        }
+        catch (Exception) { }
         Thread thread = new Thread(() =>
         {
             const int WH_KEYBOARD_LL = 13, WM_KEYDOWN = 0x0100, WM_SYSKEYDOWN = 0x0104, WM_INPUT = 0x00FF;
@@ -1372,7 +1378,9 @@ public class Program:Application
             case VK_ESCAPE: press(RemoteKey.HoldPrevious); break;
             case VK_TAB: press(RemoteKey.Select); break;
             default:
-                //normally the hook already took Page Down / Page Up; only act if it didn't just now
+                //Windows doesn't call the hook while KaraoQueue's own window is in front, and the window doesn't get the
+                //keys either, so then this is what catches the remote's Page Down / Page Up.
+                //While another app is in front the hook takes them (and keeps them from that app); don't count them twice.
                 if (Environment.TickCount64 - Interlocked.Read(ref _hookHandledAt) > 300)
                 {
                     press(key == WinPageDown ? RemoteKey.Next : RemoteKey.Previous);
