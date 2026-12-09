@@ -17,8 +17,14 @@ So far it has been tested on **Fedora 45 Workstation**, **Ubuntu 24.04 LTS** and
 ## What it does
 
 - Pick tonight's singers from a saved list and shuffle the order (Fisher–Yates shuffle).
-- **Next / Previous** move through the turns; the current singer is highlighted in a scrollable list, which scrolls by itself to keep the highlight on screen when Next or Previous is used (button or remote).
-- **Presentation remote**: the remote's down button (Page Down) does Next and its up button (Page Up) does Previous, whether or not KaraoQueue is the focused window. KaraoQueue takes these two keys while it is open, so other apps don't get them. The first time, Linux (GNOME) asks you to allow the shortcuts and macOS asks for Accessibility permission (System Settings → Privacy & Security → Accessibility).
+- **Next / Previous** move through the turns; the current singer is highlighted in a scrollable list.
+- **Presentation remote** (keyboards named "…Present…", e.g. "Wireless Present Keyboard"), whether or not KaraoQueue is the focused window:
+  - down = **Next**, up = **Previous** (the button flashes as if clicked)
+  - hold down = **Add** menu, hold up = **Remove** menu (the remote itself decides how long a hold is, about 1–2 s)
+  - in those menus: down/up move through the names, **Tab** ticks/unticks, hold down = Add/Remove, hold up = Cancel
+  - **Linux**: the .rpm/.deb install a udev rule so KaraoQueue reads the remote directly; the remote's buttons then only go to KaraoQueue and your real keyboard keeps all its keys. Without the rule (AppImage), only down/up work, through GNOME's global shortcuts (GNOME asks once to allow them; Page Down/Page Up then go to KaraoQueue from every keyboard). To add the rule by hand: copy `packaging/70-karaoqueue-remote.rules` to `/etc/udev/rules.d/` and replug the remote.
+  - **Windows**: Page Down/Page Up go only to KaraoQueue, from every keyboard. The remote's hold and Tab keys are picked out from the remote only, but they also reach the app in front.
+  - **macOS**: asks once for Accessibility and Input Monitoring permission (System Settings → Privacy & Security).
 - **Late singers** are inserted right before whoever is singing, so they are skipped for the rest of this round and sing from the next round.
 - **Add / Remove** open an alphabetical checklist of names. The first add of the night shuffles automatically; a **Shuffle** button for reshuffling later can be turned on in Options.
 - **Options → Settings** lets you set the RGB colours and transparency (A, 0–255; not for the gradient) of the button text, background gradient, highlight, names in this round and names waiting for the next round, make the button and name text bigger or smaller, and turn the Shuffle button on or off.

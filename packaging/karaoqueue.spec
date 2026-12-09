@@ -32,6 +32,7 @@ ln -s /opt/karaoqueue/KaraoQueue %{buildroot}%{_bindir}/karaoqueue
 install -Dm644 %{_pkgdir}/karaoqueue.desktop %{buildroot}%{_datadir}/applications/karaoqueue.desktop
 install -Dm644 %{_pkgdir}/icon.png %{buildroot}%{_datadir}/icons/hicolor/256x256/apps/karaoqueue.png
 install -Dm644 %{_pkgdir}/icon.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/karaoqueue.svg
+install -Dm644 %{_pkgdir}/70-karaoqueue-remote.rules %{buildroot}/usr/lib/udev/rules.d/70-karaoqueue-remote.rules
 
 %files
 /opt/karaoqueue
@@ -39,3 +40,9 @@ install -Dm644 %{_pkgdir}/icon.svg %{buildroot}%{_datadir}/icons/hicolor/scalabl
 %{_datadir}/applications/karaoqueue.desktop
 %{_datadir}/icons/hicolor/256x256/apps/karaoqueue.png
 %{_datadir}/icons/hicolor/scalable/apps/karaoqueue.svg
+/usr/lib/udev/rules.d/70-karaoqueue-remote.rules
+
+# presentation remote permission: apply the udev rule to remotes that are already plugged in
+%post
+udevadm control --reload-rules >/dev/null 2>&1 || :
+udevadm trigger --subsystem-match=input --action=change >/dev/null 2>&1 || :

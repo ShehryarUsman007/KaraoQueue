@@ -41,6 +41,8 @@ public class Program:Application
     private StackPanel _namesPanel = null!;      //the list of names inside the scrollable pane
     private Border? _currentRow;                 //the highlighted (current singer's) row, null if nobody is current
     private readonly List<TransparentButton> _buttons = new List<TransparentButton>();
+    private TransparentButton _nextButton = null!;   //shown pressed when the presentation remote is used
+    private TransparentButton _prevButton = null!;
 
     //picture in the bottom-left corner, chosen with Options → Add/Change Image
     //largest picture size in pixels: about a button's shape (133 × 72 in the layout), big enough to stay sharp on 4K.
@@ -416,6 +418,7 @@ public class Program:Application
         Grid.SetColumnSpan(next, 3);
         next.Click += (_, _) => NextSinger();
         elements.Add(next);
+        _nextButton = next;
 
         //picture in the bottom-left corner (empty until one is chosen in Options)
         _logo = new Image()
@@ -434,6 +437,7 @@ public class Program:Application
         Grid.SetColumnSpan(prev, 3);
         prev.Click += (_, _) => PreviousSinger();
         elements.Add(prev);
+        _prevButton = prev;
 
         TransparentButton options = new TransparentButton("Options", _settings.ButtonText, _settings.ButtonFontSize);
         Grid.SetRow(options, 0);
@@ -615,6 +619,19 @@ public class Program:Application
         Grid.SetRow((FrameworkElement)body, 1);
         content.Children.Add(body);
 
+        //close the menu, then run what the chosen button does
+        void Close(Action action)
+        {
+            _stage.Children.Remove(overlay);
+            _menuOpen = false;
+            _menuRows = null;
+            action();
+        }
+        //for the presentation remote: hold down = first button (Add/Remove), hold up = last button (Cancel)
+        _menuOpen = true;
+        _menuConfirm = () => Close(actions[0].action);
+        _menuCancel = () => Close(actions[^1].action);
+
         //buttons in one row, equal widths
         Grid buttonRow = new Grid() { ColumnSpacing = 8 };
         for (int i = 0; i < actions.Length; i++)
@@ -623,11 +640,7 @@ public class Program:Application
 
             (string label, Action action) = actions[i];
             TransparentButton button = new TransparentButton(label, _settings.ButtonText, 18) { Height = 40 };
-            button.Click += (_, _) =>
-            {
-                _stage.Children.Remove(overlay);
-                action();
-            };
+            button.Click += (_, _) => Close(action);
             Grid.SetColumn(button, i);
             buttonRow.Children.Add(button);
         }
@@ -666,6 +679,7 @@ public class Program:Application
                 TextWrapping = TextWrapping.Wrap,
                 Foreground = new SolidColorBrush(Colors.White),
             };
+            _menuRows = new List<(Border, CheckBox)>();
             return (empty, () => new List<string>());
         }
 
@@ -680,14 +694,24 @@ public class Program:Application
                 box.IsChecked = selectAll.IsChecked;
             }
         };
-        list.Children.Add(selectAll);
+        //each row sits in a Border, which is coloured when the presentation remote's cursor is on it
+        _menuRows = new List<(Border, CheckBox)>();
+        void AddRow(CheckBox box)
+        {
+            Border row = new Border() { Child = box, CornerRadius = new CornerRadius(4), Padding = new Thickness(6, 0, 6, 0) };
+            _menuRows.Add((row, box));
+            list.Children.Add(row);
+        }
+        AddRow(selectAll);
 
         foreach (string name in names)
         {
             CheckBox box = new CheckBox() { Content = name, FontSize = 20 };
             boxes.Add(box);
-            list.Children.Add(box);
+            AddRow(box);
         }
+        _menuCursor = Math.Min(1, _menuRows.Count - 1);     //start on the first name
+        _menuCursorShown = false;
 
         ScrollViewer scroll = new ScrollViewer() { Content = list };
         return (scroll, () => boxes.Where(b => b.IsChecked == true).Select(b => (string)b.Content).ToList());
@@ -1014,37 +1038,155 @@ public class Program:Application
         }
     }
 
-    // ---------- presentation remote (Page Down / Page Up) ----------
+    // ---------- presentation remote ----------
 
-    //Windows virtual-key codes and macOS key codes for the two keys
+    /// <summary>What a presentation remote button did. The remote itself turns a held button into a different key.</summary>
+    private enum RemoteKey
+    {
+        Next,           //down button (Page Down)
+        Previous,       //up button (Page Up)
+        HoldNext,       //down button held (the remote sends "b")
+        HoldPrevious,   //up button held (the remote sends Escape)
+        Select,         //Tab button
+    }
+
+    //Windows virtual-key codes and macOS key codes for Page Up / Page Down
     private const int WinPageUp = 0x21, WinPageDown = 0x22;
     private const long MacPageUp = 0x74, MacPageDown = 0x79;
 
-    //the OS calls these back; keeping them in fields stops the garbage collector from freeing them
-    private static Delegate? _keyCallback;
+    //the OS calls these back; keeping them in a field stops the garbage collector from freeing them
+    private static readonly List<Delegate> _nativeCallbacks = new List<Delegate>();
     private DBus.DBusConnection? _shortcutsConnection;
 
+    //the open menu (any menu), for the remote: hold down / hold up press its first / last button
+    private bool _menuOpen;
+    private Action? _menuConfirm;
+    private Action? _menuCancel;
+    //rows of the open Add/Remove check list (null if none is open) and where the remote's cursor is
+    private List<(Border row, CheckBox box)>? _menuRows;
+    private int _menuCursor;
+    private bool _menuCursorShown;
+
     /// <summary>
-    /// Page Down = NextSinger, Page Up = PreviousSinger, whether or not KaraoQueue has focus
-    /// (presentation remotes send these keys). KaraoQueue takes the keys: while it runs, other apps don't get them.
-    /// Windows: a keyboard hook. macOS: a key tap (asks once for Accessibility permission).
-    /// Linux: the desktop's global shortcuts (GNOME asks once to allow them).
+    /// Listen to the presentation remote, whether or not KaraoQueue has focus:
+    /// down = NextSinger, up = PreviousSinger, hold down = Add menu, hold up = Remove menu,
+    /// and in those menus down/up move through the names, Tab ticks/unticks, hold down = Add/Remove, hold up = Cancel.
+    /// Linux: reads the remote itself (needs the udev rule the .rpm/.deb install), so the real keyboard keeps all its keys;
+    ///        without the rule it falls back to the desktop's global shortcuts (Page Down / Page Up only, GNOME asks once).
+    /// Windows: keyboard hook takes Page Down / Page Up; Raw Input picks the hold and Tab keys from the remote only.
+    /// macOS: key tap takes Page Down / Page Up (Accessibility permission); the remote is read through IOKit (Input Monitoring).
     /// </summary>
     private void StartPresenterKeys()
     {
-        //the hooks run on their own thread; the singer list may only be changed on the UI thread
-        Action next = () => _window?.DispatcherQueue.TryEnqueue(NextSinger);
-        Action previous = () => _window?.DispatcherQueue.TryEnqueue(PreviousSinger);
+        //the listeners run on their own threads; the singer list may only be changed on the UI thread
+        Action<RemoteKey> press = key => _window?.DispatcherQueue.TryEnqueue(() => HandleRemoteKey(key));
 
         try
         {
-            if (OperatingSystem.IsWindows()) StartWindowsKeyHook(next, previous);
-            else if (OperatingSystem.IsMacOS()) StartMacKeyTap(next, previous);
-            else if (OperatingSystem.IsLinux()) _ = StartLinuxShortcutsAsync(next, previous);
+            if (OperatingSystem.IsWindows())
+            {
+                StartWindowsKeyHook(press);
+            }
+            else if (OperatingSystem.IsMacOS())
+            {
+                StartMacKeyTap(press);
+                StartMacRemoteReader(press);
+            }
+            else if (OperatingSystem.IsLinux())
+            {
+                if (LinuxCanReadRemote()) StartLinuxRemoteReader(press);
+                else _ = StartLinuxShortcutsAsync(press);
+            }
         }
         catch (Exception ex)
         {
             Console.Error.WriteLine($"Presenter keys unavailable: {ex}");
+        }
+    }
+
+    /// <summary>Do what a remote button means right now (on the UI thread).</summary>
+    private void HandleRemoteKey(RemoteKey key)
+    {
+        //Add/Remove check list open: move through it, tick, confirm or cancel
+        if (_menuRows != null)
+        {
+            switch (key)
+            {
+                case RemoteKey.Next: MoveMenuCursor(1); break;
+                case RemoteKey.Previous: MoveMenuCursor(-1); break;
+                case RemoteKey.Select: ToggleMenuRow(); break;
+                case RemoteKey.HoldNext: _menuConfirm?.Invoke(); break;
+                case RemoteKey.HoldPrevious: _menuCancel?.Invoke(); break;
+            }
+            return;
+        }
+
+        switch (key)
+        {
+            case RemoteKey.Next:
+                ShowPressed(_nextButton);
+                NextSinger();
+                break;
+            case RemoteKey.Previous:
+                ShowPressed(_prevButton);
+                PreviousSinger();
+                break;
+            case RemoteKey.HoldNext:
+                if (!_menuOpen) { OpenAddMenu(); ShowMenuCursor(); }
+                break;
+            case RemoteKey.HoldPrevious:
+                if (!_menuOpen) { OpenRemoveMenu(); ShowMenuCursor(); }
+                break;
+        }
+    }
+
+    /// <summary>Colour the row the remote's cursor is on and scroll it into view.</summary>
+    private void ShowMenuCursor()
+    {
+        if (_menuRows == null || _menuRows.Count == 0) return;
+        _menuCursorShown = true;
+        for (int i = 0; i < _menuRows.Count; i++)
+        {
+            _menuRows[i].row.Background = i == _menuCursor ? new SolidColorBrush(_settings.Highlight) : null;
+        }
+        _menuRows[_menuCursor].row.StartBringIntoView();
+    }
+
+    private void MoveMenuCursor(int step)
+    {
+        if (_menuRows == null || _menuRows.Count == 0) return;
+        //the first press only shows where the cursor is (e.g. after the menu was opened with the mouse)
+        if (_menuCursorShown) _menuCursor = Math.Clamp(_menuCursor + step, 0, _menuRows.Count - 1);
+        ShowMenuCursor();
+    }
+
+    /// <summary>Tick or untick the row under the cursor ("Select all" ticks/unticks everyone, like clicking it).</summary>
+    private void ToggleMenuRow()
+    {
+        if (_menuRows == null || _menuRows.Count == 0) return;
+        if (!_menuCursorShown) { ShowMenuCursor(); return; }
+
+        CheckBox box = _menuRows[_menuCursor].box;
+        box.IsChecked = box.IsChecked != true;
+        if (_menuCursor == 0)
+        {
+            foreach ((Border _, CheckBox other) in _menuRows.Skip(1)) other.IsChecked = box.IsChecked;
+        }
+    }
+
+    private readonly Dictionary<Button, int> _pressCounts = new Dictionary<Button, int>();
+
+    /// <summary>Show a button pressed for a moment, the same look as clicking it.</summary>
+    private async void ShowPressed(Button button)
+    {
+        //count presses so a quick second press keeps it down instead of being released by the first one
+        int press = _pressCounts.GetValueOrDefault(button) + 1;
+        _pressCounts[button] = press;
+        VisualStateManager.GoToState(button, "Pressed", false);
+        await Task.Delay(220);
+        if (_pressCounts[button] == press)
+        {
+            VisualStateManager.GoToState(button, button.IsPointerOver ? "PointerOver" : "Normal", false);
         }
     }
 
@@ -1060,6 +1202,40 @@ public class Program:Application
 
     [DllImport("user32.dll")]
     private static extern int GetMessageW(out WinMessage message, IntPtr window, uint filterMin, uint filterMax);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr DispatchMessageW(ref WinMessage message);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr CreateWindowExW(uint exStyle, string className, string? windowName, uint style,
+        int x, int y, int width, int height, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr param);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RawInputDevice
+    {
+        public ushort UsagePage;
+        public ushort Usage;
+        public uint Flags;
+        public IntPtr Target;
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool RegisterRawInputDevices(RawInputDevice[] devices, uint count, uint size);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetRawInputData(IntPtr rawInput, uint command, byte[]? data, ref uint size, uint headerSize);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint GetRawInputDeviceInfoW(IntPtr device, uint command, char[]? data, ref uint size);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr CreateFileW(string name, uint access, uint share, IntPtr security, uint creation, uint flags, IntPtr template);
+
+    [DllImport("kernel32.dll")]
+    private static extern bool CloseHandle(IntPtr handle);
+
+    [DllImport("hid.dll")]
+    private static extern bool HidD_GetProductString(IntPtr device, byte[] buffer, uint length);
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
     private static extern IntPtr GetModuleHandleW(string? moduleName);
@@ -1077,11 +1253,11 @@ public class Program:Application
         public uint Private;
     }
 
-    private static void StartWindowsKeyHook(Action next, Action previous)
+    private static void StartWindowsKeyHook(Action<RemoteKey> press)
     {
         Thread thread = new Thread(() =>
         {
-            const int WH_KEYBOARD_LL = 13, WM_KEYDOWN = 0x0100, WM_SYSKEYDOWN = 0x0104;
+            const int WH_KEYBOARD_LL = 13, WM_KEYDOWN = 0x0100, WM_SYSKEYDOWN = 0x0104, WM_INPUT = 0x00FF;
             LowLevelKeyboardProc callback = (nCode, wParam, lParam) =>
             {
                 if (nCode >= 0)
@@ -1092,21 +1268,94 @@ public class Program:Application
                         int message = (int)wParam;
                         if (message == WM_KEYDOWN || message == WM_SYSKEYDOWN)
                         {
-                            (key == WinPageDown ? next : previous)();
+                            press(key == WinPageDown ? RemoteKey.Next : RemoteKey.Previous);
                         }
                         return 1;      //swallow the key (down and up) so other apps don't get it
                     }
                 }
                 return CallNextHookEx(IntPtr.Zero, nCode, wParam, lParam);
             };
-            _keyCallback = callback;
+            _nativeCallbacks.Add(callback);
             SetWindowsHookExW(WH_KEYBOARD_LL, callback, GetModuleHandleW(null), 0);
 
-            //the hook is only called while this thread waits for messages
-            while (GetMessageW(out _, IntPtr.Zero, 0, 0) > 0) { }
+            //Raw Input says which keyboard a key came from, so the remote's b / Escape / Tab can be told apart
+            //from the real keyboard's. (They still reach the app in front too: Windows can't block keys per keyboard.)
+            const uint RIDEV_INPUTSINK = 0x100;
+            IntPtr sink = CreateWindowExW(0, "STATIC", null, 0, 0, 0, 0, 0, new IntPtr(-3), IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+            RawInputDevice keyboards = new RawInputDevice() { UsagePage = 1, Usage = 6, Flags = RIDEV_INPUTSINK, Target = sink };
+            RegisterRawInputDevices(new[] { keyboards }, 1, (uint)Marshal.SizeOf<RawInputDevice>());
+
+            Dictionary<IntPtr, bool> isRemote = new Dictionary<IntPtr, bool>();
+            HashSet<ushort> held = new HashSet<ushort>();       //keys of the remote that are down (held keys repeat)
+
+            //the hook and Raw Input are only called while this thread waits for messages
+            while (GetMessageW(out WinMessage message, IntPtr.Zero, 0, 0) > 0)
+            {
+                if (message.Message == WM_INPUT)
+                {
+                    try { HandleWindowsRawKey(message.LParam, isRemote, held, press); }
+                    catch (Exception) { }
+                }
+                DispatchMessageW(ref message);
+            }
         })
         { IsBackground = true, Name = "Presenter keys" };
         thread.Start();
+    }
+
+    private static void HandleWindowsRawKey(IntPtr rawInput, Dictionary<IntPtr, bool> isRemote, HashSet<ushort> held, Action<RemoteKey> press)
+    {
+        const uint RID_INPUT = 0x10000003;
+        const ushort VK_TAB = 0x09, VK_ESCAPE = 0x1B, VK_B = 0x42;
+        uint headerSize = (uint)(8 + 2 * IntPtr.Size);     //RAWINPUTHEADER: type, size, device handle, wParam
+
+        uint size = 0;
+        GetRawInputData(rawInput, RID_INPUT, null, ref size, headerSize);
+        byte[] data = new byte[size];
+        if (GetRawInputData(rawInput, RID_INPUT, data, ref size, headerSize) != size) return;
+        if (BitConverter.ToUInt32(data, 0) != 1) return;     //1 = keyboard
+
+        IntPtr device = IntPtr.Size == 8 ? (IntPtr)BitConverter.ToInt64(data, 8) : BitConverter.ToInt32(data, 8);
+        ushort flags = BitConverter.ToUInt16(data, (int)headerSize + 2);
+        ushort key = BitConverter.ToUInt16(data, (int)headerSize + 6);
+        if (key != VK_B && key != VK_ESCAPE && key != VK_TAB) return;
+
+        if (!isRemote.TryGetValue(device, out bool remote))
+        {
+            remote = IsWindowsRemote(device);
+            isRemote[device] = remote;
+        }
+        if (!remote) return;
+
+        bool released = (flags & 1) != 0;
+        if (released) { held.Remove(key); return; }
+        if (!held.Add(key)) return;      //still held from before: the key repeating
+
+        press(key == VK_B ? RemoteKey.HoldNext : key == VK_ESCAPE ? RemoteKey.HoldPrevious : RemoteKey.Select);
+    }
+
+    /// <summary>True if the keyboard's product name contains "Present" (e.g. "Wireless Present Keyboard").</summary>
+    private static bool IsWindowsRemote(IntPtr device)
+    {
+        const uint RIDI_DEVICENAME = 0x20000007;
+        if (device == IntPtr.Zero) return false;
+        uint length = 0;
+        GetRawInputDeviceInfoW(device, RIDI_DEVICENAME, null, ref length);
+        char[] name = new char[length];
+        if (GetRawInputDeviceInfoW(device, RIDI_DEVICENAME, name, ref length) == uint.MaxValue) return false;
+
+        IntPtr handle = CreateFileW(new string(name).TrimEnd('\0'), 0, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
+        if (handle == new IntPtr(-1)) return false;
+        try
+        {
+            byte[] product = new byte[256];
+            return HidD_GetProductString(handle, product, (uint)product.Length)
+                   && System.Text.Encoding.Unicode.GetString(product).TrimEnd('\0').Contains("present", StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            CloseHandle(handle);
+        }
     }
 
     // macOS: Quartz event tap ----------------------------------------------------------
@@ -1144,7 +1393,7 @@ public class Program:Application
     [DllImport(ApplicationServices)]
     private static extern bool AXIsProcessTrustedWithOptions(IntPtr options);
 
-    private static void StartMacKeyTap(Action next, Action previous)
+    private static void StartMacKeyTap(Action<RemoteKey> press)
     {
         Thread thread = new Thread(() =>
         {
@@ -1162,12 +1411,12 @@ public class Program:Application
                 long key = CGEventGetIntegerValueField(keyEvent, KeycodeField);
                 if (key == MacPageDown || key == MacPageUp)
                 {
-                    if (type == KeyDown) (key == MacPageDown ? next : previous)();
+                    if (type == KeyDown) press(key == MacPageDown ? RemoteKey.Next : RemoteKey.Previous);
                     return IntPtr.Zero;     //swallow the key so other apps don't get it
                 }
                 return keyEvent;
             };
-            _keyCallback = callback;
+            _nativeCallbacks.Add(callback);
 
             //needs Accessibility permission: ask once, then keep trying until it's given
             AskMacAccessibility();
@@ -1200,7 +1449,240 @@ public class Program:Application
         AXIsProcessTrustedWithOptions(options);
     }
 
-    // Linux: desktop global shortcuts (xdg-desktop-portal) ----------------------------
+
+    // macOS: reading the remote through IOKit ------------------------------------------
+
+    private const string IOKit = "/System/Library/Frameworks/IOKit.framework/IOKit";
+
+    private delegate void HidDeviceCallback(IntPtr context, int result, IntPtr sender, IntPtr device);
+    private delegate void HidValueCallback(IntPtr context, int result, IntPtr sender, IntPtr value);
+
+    [DllImport(IOKit)] private static extern IntPtr IOHIDManagerCreate(IntPtr allocator, uint options);
+    [DllImport(IOKit)] private static extern void IOHIDManagerSetDeviceMatching(IntPtr manager, IntPtr matching);
+    [DllImport(IOKit)] private static extern void IOHIDManagerRegisterDeviceMatchingCallback(IntPtr manager, HidDeviceCallback callback, IntPtr context);
+    [DllImport(IOKit)] private static extern void IOHIDManagerRegisterInputValueCallback(IntPtr manager, HidValueCallback callback, IntPtr context);
+    [DllImport(IOKit)] private static extern void IOHIDManagerScheduleWithRunLoop(IntPtr manager, IntPtr runLoop, IntPtr mode);
+    [DllImport(IOKit)] private static extern int IOHIDManagerOpen(IntPtr manager, uint options);
+    [DllImport(IOKit)] private static extern IntPtr IOHIDDeviceGetProperty(IntPtr device, IntPtr key);
+    [DllImport(IOKit)] private static extern IntPtr IOHIDValueGetElement(IntPtr value);
+    [DllImport(IOKit)] private static extern nint IOHIDValueGetIntegerValue(IntPtr value);
+    [DllImport(IOKit)] private static extern uint IOHIDElementGetUsagePage(IntPtr element);
+    [DllImport(IOKit)] private static extern uint IOHIDElementGetUsage(IntPtr element);
+    [DllImport(IOKit)] private static extern bool IOHIDRequestAccess(uint requestType);
+
+    [DllImport(CoreFoundation)] private static extern IntPtr CFStringCreateWithCString(IntPtr allocator, string text, uint encoding);
+    [DllImport(CoreFoundation)] private static extern bool CFStringGetCString(IntPtr text, byte[] buffer, nint size, uint encoding);
+    [DllImport(CoreFoundation)] private static extern IntPtr CFNumberCreate(IntPtr allocator, nint type, ref int value);
+    [DllImport(CoreFoundation)] private static extern bool CFNumberGetValue(IntPtr number, nint type, out int value);
+    [DllImport(CoreFoundation)] private static extern nuint CFGetTypeID(IntPtr value);
+    [DllImport(CoreFoundation)] private static extern nuint CFStringGetTypeID();
+    [DllImport(CoreFoundation)] private static extern nuint CFNumberGetTypeID();
+
+    private const uint Utf8 = 0x08000100;
+    private const nint CFNumberInt32 = 3;
+
+    private static IntPtr CFString(string text) => CFStringCreateWithCString(IntPtr.Zero, text, Utf8);
+
+    /// <summary>A CFDictionary of string keys to whole numbers, e.g. a device matching rule.</summary>
+    private static IntPtr CFNumberDictionary(params (string key, int value)[] entries)
+    {
+        IntPtr coreFoundation = NativeLibrary.Load(CoreFoundation);
+        IntPtr[] keys = entries.Select(e => CFString(e.key)).ToArray();
+        IntPtr[] values = entries.Select(e => { int v = e.value; return CFNumberCreate(IntPtr.Zero, CFNumberInt32, ref v); }).ToArray();
+        return CFDictionaryCreate(IntPtr.Zero, keys, values, entries.Length,
+            NativeLibrary.GetExport(coreFoundation, "kCFTypeDictionaryKeyCallBacks"),
+            NativeLibrary.GetExport(coreFoundation, "kCFTypeDictionaryValueCallBacks"));
+    }
+
+    private static string MacDeviceString(IntPtr device, string key)
+    {
+        IntPtr value = IOHIDDeviceGetProperty(device, CFString(key));
+        if (value == IntPtr.Zero || CFGetTypeID(value) != CFStringGetTypeID()) return "";
+        byte[] buffer = new byte[512];
+        return CFStringGetCString(value, buffer, buffer.Length, Utf8) ? System.Text.Encoding.UTF8.GetString(buffer).TrimEnd('\0') : "";
+    }
+
+    private static int MacDeviceNumber(IntPtr device, string key)
+    {
+        IntPtr value = IOHIDDeviceGetProperty(device, CFString(key));
+        if (value == IntPtr.Zero || CFGetTypeID(value) != CFNumberGetTypeID()) return 0;
+        return CFNumberGetValue(value, CFNumberInt32, out int number) ? number : 0;
+    }
+
+    /// <summary>
+    /// Watch for keyboards named "...Present..." and take ("seize") them, so their keys go only to KaraoQueue.
+    /// If macOS doesn't allow taking it, it's still read (b / Escape / Tab then also reach the app in front).
+    /// Needs Input Monitoring permission (macOS asks the first time).
+    /// </summary>
+    private static void StartMacRemoteReader(Action<RemoteKey> press)
+    {
+        Thread thread = new Thread(() =>
+        {
+            const uint SeizeDevice = 1, KeyboardPage = 7;
+            const uint UsageB = 0x05, UsageEscape = 0x29, UsageTab = 0x2B, UsagePageUp = 0x4B, UsagePageDown = 0x4E;
+            IOHIDRequestAccess(1);     //1 = listen to input: shows the Input Monitoring prompt
+
+            IntPtr coreFoundation = NativeLibrary.Load(CoreFoundation);
+            IntPtr runLoop = CFRunLoopGetCurrent();
+            IntPtr defaultMode = Marshal.ReadIntPtr(NativeLibrary.GetExport(coreFoundation, "kCFRunLoopDefaultMode"));
+            HashSet<(int, int)> watching = new HashSet<(int, int)>();
+
+            //finds every keyboard (now and plugged in later); remotes get a manager of their own that seizes them
+            IntPtr finder = IOHIDManagerCreate(IntPtr.Zero, 0);
+            IOHIDManagerSetDeviceMatching(finder, CFNumberDictionary(("DeviceUsagePage", 1), ("DeviceUsage", 6)));
+            HidDeviceCallback found = (context, result, sender, device) =>
+            {
+                if (!MacDeviceString(device, "Product").Contains("present", StringComparison.OrdinalIgnoreCase)) return;
+                int vendor = MacDeviceNumber(device, "VendorID"), product = MacDeviceNumber(device, "ProductID");
+                if (!watching.Add((vendor, product))) return;
+
+                IntPtr remote = IOHIDManagerCreate(IntPtr.Zero, 0);
+                IOHIDManagerSetDeviceMatching(remote, CFNumberDictionary(("VendorID", vendor), ("ProductID", product),
+                    ("DeviceUsagePage", 1), ("DeviceUsage", 6)));
+                bool seized = true;
+                HidValueCallback keyChanged = (ctx, res, snd, value) =>
+                {
+                    IntPtr element = IOHIDValueGetElement(value);
+                    if (IOHIDElementGetUsagePage(element) != KeyboardPage || IOHIDValueGetIntegerValue(value) != 1) return;
+                    switch (IOHIDElementGetUsage(element))
+                    {
+                        case UsageB: press(RemoteKey.HoldNext); break;
+                        case UsageEscape: press(RemoteKey.HoldPrevious); break;
+                        case UsageTab: press(RemoteKey.Select); break;
+                        //not seized: the key tap already handles Page Down / Page Up
+                        case UsagePageDown when seized: press(RemoteKey.Next); break;
+                        case UsagePageUp when seized: press(RemoteKey.Previous); break;
+                    }
+                };
+                _nativeCallbacks.Add(keyChanged);
+                IOHIDManagerRegisterInputValueCallback(remote, keyChanged, IntPtr.Zero);
+                IOHIDManagerScheduleWithRunLoop(remote, runLoop, defaultMode);
+                if (IOHIDManagerOpen(remote, SeizeDevice) != 0)
+                {
+                    seized = false;
+                    IOHIDManagerOpen(remote, 0);
+                }
+            };
+            _nativeCallbacks.Add(found);
+            IOHIDManagerRegisterDeviceMatchingCallback(finder, found, IntPtr.Zero);
+            IOHIDManagerScheduleWithRunLoop(finder, runLoop, defaultMode);
+            IOHIDManagerOpen(finder, 0);
+            CFRunLoopRun();
+        })
+        { IsBackground = true, Name = "Presenter remote" };
+        thread.Start();
+    }
+
+    // Linux: reading the remote itself (evdev) -----------------------------------------
+
+    [DllImport("libc", EntryPoint = "open", SetLastError = true)]
+    private static extern int LinuxOpen(string path, int flags);
+
+    [DllImport("libc", EntryPoint = "ioctl")]
+    private static extern int LinuxIoctl(int fd, nuint request, nint argument);
+
+    [DllImport("libc", EntryPoint = "read", SetLastError = true)]
+    private static extern nint LinuxRead(int fd, byte[] buffer, nint count);
+
+    [DllImport("libc", EntryPoint = "close")]
+    private static extern int LinuxClose(int fd);
+
+    /// <summary>The remote's keyboard parts: /dev/input/eventN whose name contains "Present" and that has a Page Down key.</summary>
+    private static IEnumerable<string> LinuxRemoteDevices()
+    {
+        const int KEY_PAGEDOWN = 109;
+        foreach (string dir in Directory.GetDirectories("/sys/class/input", "event*"))
+        {
+            string name;
+            string[] keyBits;
+            try
+            {
+                name = File.ReadAllText(Path.Combine(dir, "device", "name"));
+                keyBits = File.ReadAllText(Path.Combine(dir, "device", "capabilities", "key")).Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            }
+            catch (IOException) { continue; }
+            if (!name.Contains("present", StringComparison.OrdinalIgnoreCase)) continue;
+
+            //capabilities/key: 64-bit hex words, the last word holds keys 0-63
+            int word = keyBits.Length - 1 - KEY_PAGEDOWN / 64;
+            if (word < 0 || (Convert.ToUInt64(keyBits[word], 16) & (1UL << (KEY_PAGEDOWN % 64))) == 0) continue;
+            yield return Path.Combine("/dev/input", Path.GetFileName(dir));
+        }
+    }
+
+    /// <summary>
+    /// True if the remote can be read directly: the udev rule (installed by the .rpm/.deb) is there,
+    /// or a remote is plugged in and readable.
+    /// </summary>
+    private static bool LinuxCanReadRemote()
+    {
+        string[] rules = { "/usr/lib/udev/rules.d/70-karaoqueue-remote.rules", "/lib/udev/rules.d/70-karaoqueue-remote.rules", "/etc/udev/rules.d/70-karaoqueue-remote.rules" };
+        if (rules.Any(File.Exists)) return true;
+        try
+        {
+            return LinuxRemoteDevices().Any(device => { int fd = LinuxOpen(device, 0x80000); if (fd < 0) return false; LinuxClose(fd); return true; });
+        }
+        catch (Exception) { return false; }
+    }
+
+    /// <summary>
+    /// Every 2 seconds look for remotes (plugged in now or later); each one found is "grabbed", so its keys go
+    /// only to KaraoQueue, and read on a thread of its own. The real keyboard isn't touched.
+    /// </summary>
+    private static void StartLinuxRemoteReader(Action<RemoteKey> press)
+    {
+        HashSet<string> reading = new HashSet<string>();
+        Thread finder = new Thread(() =>
+        {
+            const int O_RDONLY_CLOEXEC = 0x80000;
+            const nuint EVIOCGRAB = 0x40044590;
+            while (true)
+            {
+                try
+                {
+                    foreach (string device in LinuxRemoteDevices())
+                    {
+                        lock (reading) { if (reading.Contains(device)) continue; }
+                        int fd = LinuxOpen(device, O_RDONLY_CLOEXEC);
+                        if (fd < 0) continue;      //no permission (yet)
+                        LinuxIoctl(fd, EVIOCGRAB, 1);
+                        lock (reading) { reading.Add(device); }
+                        new Thread(() => ReadLinuxRemote(fd, device, reading, press)) { IsBackground = true, Name = "Presenter remote" }.Start();
+                    }
+                }
+                catch (Exception) { }
+                Thread.Sleep(2000);
+            }
+        })
+        { IsBackground = true, Name = "Presenter remote finder" };
+        finder.Start();
+    }
+
+    private static void ReadLinuxRemote(int fd, string device, HashSet<string> reading, Action<RemoteKey> press)
+    {
+        const int EV_KEY = 1, KEY_ESC = 1, KEY_TAB = 15, KEY_B = 48, KEY_PAGEUP = 104, KEY_PAGEDOWN = 109;
+        byte[] inputEvent = new byte[24];      //struct input_event: time (16 bytes), type, code, value
+        while (LinuxRead(fd, inputEvent, inputEvent.Length) == inputEvent.Length)
+        {
+            ushort type = BitConverter.ToUInt16(inputEvent, 16);
+            ushort code = BitConverter.ToUInt16(inputEvent, 18);
+            int value = BitConverter.ToInt32(inputEvent, 20);
+            if (type != EV_KEY || value != 1) continue;      //only key presses (0 = release, 2 = held key repeating)
+            switch (code)
+            {
+                case KEY_PAGEDOWN: press(RemoteKey.Next); break;
+                case KEY_PAGEUP: press(RemoteKey.Previous); break;
+                case KEY_B: press(RemoteKey.HoldNext); break;
+                case KEY_ESC: press(RemoteKey.HoldPrevious); break;
+                case KEY_TAB: press(RemoteKey.Select); break;
+            }
+        }
+        //unplugged: forget it, so it's picked up again when it comes back
+        LinuxClose(fd);
+        lock (reading) { reading.Remove(device); }
+    }
+
+    // Linux: desktop global shortcuts (xdg-desktop-portal), when the remote can't be read ---
 
     /// <summary>
     /// Write ~/.local/share/applications/karaoqueue.desktop (hidden from the app menu) so the desktop knows
@@ -1240,7 +1722,7 @@ public class Program:Application
     //writes a D-Bus call's arguments (by ref: MessageWriter is a struct, a copy would lose what's written)
     private delegate void WriteArgs(ref DBus.MessageWriter writer);
 
-    private async Task StartLinuxShortcutsAsync(Action next, Action previous)
+    private async Task StartLinuxShortcutsAsync(Action<RemoteKey> press)
     {
         const string Portal = "org.freedesktop.portal.Desktop";
         const string PortalPath = "/org/freedesktop/portal/desktop";
@@ -1329,8 +1811,8 @@ public class Program:Application
                 (ex, id) =>
                 {
                     if (ex != null) return;
-                    if (id == "next") next();
-                    else if (id == "previous") previous();
+                    if (id == "next") press(RemoteKey.Next);
+                    else if (id == "previous") press(RemoteKey.Previous);
                 },
                 null, false, DBus.ObserverFlags.None);
 

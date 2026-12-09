@@ -57,6 +57,7 @@ lay_out() {     # $1 = root folder to fill
     install -Dm644 "$PKG/$APPNAME.desktop" "$1/usr/share/applications/$APPNAME.desktop"
     install -Dm644 "$PKG/icon.png" "$1/usr/share/icons/hicolor/256x256/apps/$APPNAME.png"
     install -Dm644 "$PKG/icon.svg" "$1/usr/share/icons/hicolor/scalable/apps/$APPNAME.svg"
+    install -Dm644 "$PKG/70-karaoqueue-remote.rules" "$1/usr/lib/udev/rules.d/70-karaoqueue-remote.rules"
 }
 
 # ---------- 4. .deb ----------
@@ -80,6 +81,11 @@ Description: Shuffle and track the karaoke singer rotation
  Windsor, Ontario. Shuffles the singers, highlights whose turn it is and
  handles late arrivals.
 CONTROL
+# presentation remote permission: apply the udev rule to remotes that are already plugged in
+printf '%s\n' '#!/bin/sh' \
+    'udevadm control --reload-rules >/dev/null 2>&1 || true' \
+    'udevadm trigger --subsystem-match=input --action=change >/dev/null 2>&1 || true' > "$DEB/DEBIAN/postinst"
+chmod 755 "$DEB/DEBIAN/postinst"
 dpkg-deb --root-owner-group -Zxz --build "$DEB" "$DIST/${APPNAME}_${VERSION}_amd64.deb"
 
 # ---------- 5. .rpm ----------
