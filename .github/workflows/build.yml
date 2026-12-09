@@ -1,15 +1,12 @@
 # Builds KaraoQueue for Windows (installer), Linux (deb, rpm, AppImage) and macOS (zipped .app),
 # all from one Ubuntu machine with packaging/build.sh.
-# Tags starting with "v" (for example v1.0.0) publish a GitHub release with every file attached.
+# Only tags starting with "v" (for example v1.0.0) build, and they publish a GitHub release with every file attached.
+# Pushes to main don't build anything; "Run workflow" on the Actions page builds by hand (no release).
 name: Build
 
 on:
   push:
-    branches: [main]
     tags: ["v*"]
-    paths-ignore: ["README.md", "LICENSE"]
-  pull_request:
-    paths-ignore: ["README.md", "LICENSE"]
   workflow_dispatch:
 
 permissions:
