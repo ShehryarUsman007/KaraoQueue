@@ -12,7 +12,7 @@ Get the latest version from the [Releases page](https://github.com/ShehryarUsman
 - **Any Linux:** `.AppImage`
 - **Mac:** `…-macOS-AppleSilicon.zip` (M1–M4) or `…-macOS-Intel.zip`. The Mac app isn't signed by Apple, so the first time it's blocked: open it once, then go to System Settings → Privacy & Security → **Open Anyway**.
 
-So far it has been tested on **Fedora 45 Workstation** and **Windows 11**. The other downloads (Ubuntu/Debian, AppImage, Mac) are built the same way but haven't been tried yet.
+So far it has been tested on **Fedora 45 Workstation**, **Ubuntu 24.04 LTS** and **Windows 11**. The other downloads (AppImage, Mac) are built the same way but haven't been tried yet.
 
 ## What it does
 
