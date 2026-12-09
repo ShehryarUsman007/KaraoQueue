@@ -17,7 +17,7 @@ So far it has been tested on **Fedora 45 Workstation** and **Windows 11**. The o
 ## What it does
 
 - Pick tonight's singers from a saved list and shuffle the order (Fisher–Yates shuffle).
-- **Next / Previous** move through the turns; the current singer is highlighted in a scrollable list.
+- **Next / Previous** move through the turns; the current singer is highlighted in a scrollable list, which scrolls by itself to keep the highlight on screen when Next or Previous is used (button or remote).
 - **Presentation remote**: the remote's down button (Page Down) does Next and its up button (Page Up) does Previous, whether or not KaraoQueue is the focused window. KaraoQueue takes these two keys while it is open, so other apps don't get them. The first time, Linux (GNOME) asks you to allow the shortcuts and macOS asks for Accessibility permission (System Settings → Privacy & Security → Accessibility).
 - **Late singers** are inserted right before whoever is singing, so they are skipped for the rest of this round and sing from the next round.
 - **Add / Remove** open an alphabetical checklist of names. The first add of the night shuffles automatically; a **Shuffle** button for reshuffling later can be turned on in Options.

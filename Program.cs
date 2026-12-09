@@ -39,6 +39,7 @@ public class Program:Application
     private Grid _stage = null!;                 //holds the main layout grid + any open menu
     private GradientStop _gradientColor = null!; //the editable (bottom) colour of the background
     private StackPanel _namesPanel = null!;      //the list of names inside the scrollable pane
+    private Border? _currentRow;                 //the highlighted (current singer's) row, null if nobody is current
     private readonly List<TransparentButton> _buttons = new List<TransparentButton>();
 
     //picture in the bottom-left corner, chosen with Options → Add/Change Image
@@ -167,6 +168,7 @@ public class Program:Application
     {
         _selector.Next();
         RefreshNames();
+        ScrollToCurrent();
     }
 
     /// <summary>Previous button / presenter Page Up: move back to the previous singer.</summary>
@@ -174,6 +176,7 @@ public class Program:Application
     {
         _selector.Previous();
         RefreshNames();
+        ScrollToCurrent();
     }
 
     /// <summary>
@@ -525,6 +528,7 @@ public class Program:Application
     private void RefreshNames()
     {
         _namesPanel.Children.Clear();
+        _currentRow = null;
         IReadOnlyList<string> order = _selector.Order;
 
         if (order.Count == 0)
@@ -563,7 +567,21 @@ public class Program:Application
             };
 
             _namesPanel.Children.Add(row);
+            if (isCurrent) _currentRow = row;
         }
+    }
+
+    /// <summary>Scroll the list so the highlighted row is on screen (only after Next / Previous).</summary>
+    private void ScrollToCurrent()
+    {
+        if (_currentRow is not Border row) return;
+        //the row was just created: it can only be scrolled to once it has been laid out
+        void OnLoaded(object sender, RoutedEventArgs e)
+        {
+            row.Loaded -= OnLoaded;
+            row.StartBringIntoView();
+        }
+        row.Loaded += OnLoaded;
     }
 
     // ---------- pop-up menus ----------
