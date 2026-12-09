@@ -21,9 +21,9 @@ So far it has been tested on **Fedora 45 Workstation**, **Ubuntu 24.04 LTS** and
 - **Presentation remote** (keyboards named "…Present…", e.g. "Wireless Present Keyboard"), whether or not KaraoQueue is the focused window:
   - down = **Next**, up = **Previous** (the button flashes as if clicked)
   - hold down = **Add** menu, hold up = **Remove** menu (the remote itself decides how long a hold is, about 1–2 s)
-  - in those menus: down/up move through the names, **Tab** ticks/unticks, hold down = Add/Remove, hold up = Cancel
+  - in those menus: down/up move through the names, **Tab** ticks/unticks, hold down = Add/Remove, hold up = Cancel. The remote sends Tab about 0.6 s late, so a quick Tab then down still ticks the name you were on.
   - **Linux**: the .rpm/.deb install a udev rule so KaraoQueue reads the remote directly; the remote's buttons then only go to KaraoQueue and your real keyboard keeps all its keys. The AppImage can't install it by itself: when a remote is plugged in, KaraoQueue asks once and installs the rule with your password (**Allow**). Until then (or after **Don't ask again**), only down/up work, through GNOME's global shortcuts (GNOME asks once to allow them; Page Down/Page Up then go to KaraoQueue from every keyboard).
-  - **Windows**: Page Down/Page Up go only to KaraoQueue, from every keyboard. The remote's hold and Tab keys are picked out from the remote only, but they also reach the app in front.
+  - **Windows**: Page Down/Page Up go only to KaraoQueue, from every keyboard, whether KaraoQueue or another app is in front. The remote's hold and Tab keys are picked out from the remote only, but they also reach the app in front (Tab doesn't move the focus between KaraoQueue's buttons). What the remote sends is written to `%AppData%\KaraoQueue\remote-log.txt`, for finding problems.
   - **macOS**: asks once for Accessibility and Input Monitoring permission (System Settings → Privacy & Security).
 - **Late singers** are inserted right before whoever is singing, so they are skipped for the rest of this round and sing from the next round.
 - **Add / Remove** open an alphabetical checklist of names. The first add of the night shuffles automatically; a **Shuffle** button for reshuffling later can be turned on in Options.
@@ -37,6 +37,7 @@ So far it has been tested on **Fedora 45 Workstation**, **Ubuntu 24.04 LTS** and
 | File | Contents |
 |---|---|
 | `%AppData%\KaraoQueue\singers.txt` | saved singer names, one per line |
+| `%AppData%\KaraoQueue\remote-log.txt` | Windows only: the presentation remote's key presses since KaraoQueue started (for finding problems) |
 | `%AppData%\KaraoQueue\logo.png` | the picture chosen with Add/Change Image (always saved as PNG) |
 | `%AppData%\KaraoQueue\settings.txt` | colours, text sizes and the Shuffle setting chosen in Options → Settings, and where the window was last closed |
 
@@ -56,7 +57,7 @@ It runs on Windows, Linux and macOS.
 
 `packaging/build.sh` builds the Windows installer, .deb, .rpm, AppImage and macOS zips into `dist/`. It needs `makensis` (NSIS), `rpmbuild`, `dpkg-deb`, `rsvg-convert` and `zip`.
 
-GitHub Actions runs the same script on every push. Pushing a tag like `v1.2.1` (matching `<Version>` in `Singer_Selector.csproj`) publishes a release with all the files attached.
+GitHub Actions runs the same script only when a tag like `v1.3.0` (matching `<Version>` in `Singer_Selector.csproj`) is pushed, and publishes a release with all the files attached. Pushes to `main` don't build anything; **Actions → Build → Run workflow** builds by hand without a release.
 
 ## Code layout
 
