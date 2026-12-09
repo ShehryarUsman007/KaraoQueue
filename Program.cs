@@ -139,6 +139,11 @@ public class Program:Application
         }
 
         _window.Content = BuildUi();
+        //Tab is the remote's "tick" button; it shouldn't also move the focus between the app's buttons
+        _window.Content.PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key == Windows.System.VirtualKey.Tab) e.Handled = true;
+        };
         RefreshNames();
         LoadLogo();
         _window.Activate();
@@ -1260,8 +1265,25 @@ public class Program:Application
         public uint Private;
     }
 
+    //Windows: what the hook and Raw Input see, for finding remote problems (%AppData%\KaraoQueue\remote-log.txt)
+    private static readonly string WindowsRemoteLog = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "KaraoQueue", "remote-log.txt");
+
+    private static void LogRemote(string text)
+    {
+        try
+        {
+            File.AppendAllText(WindowsRemoteLog, $"{DateTime.Now:HH:mm:ss.fff} {text}{Environment.NewLine}");
+        }
+        catch (Exception) { }
+    }
+
+    //when the hook last handled Page Down / Page Up, so Raw Input doesn't count the same press again
+    private static long _hookHandledAt;
+
     private static void StartWindowsKeyHook(Action<RemoteKey> press)
     {
+        try { File.WriteAllText(WindowsRemoteLog, ""); } catch (Exception) { }
         Thread thread = new Thread(() =>
         {
             const int WH_KEYBOARD_LL = 13, WM_KEYDOWN = 0x0100, WM_SYSKEYDOWN = 0x0104, WM_INPUT = 0x00FF;
@@ -1273,8 +1295,11 @@ public class Program:Application
                     if (key == WinPageDown || key == WinPageUp)
                     {
                         int message = (int)wParam;
-                        if (message == WM_KEYDOWN || message == WM_SYSKEYDOWN)
+                        bool down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
+                        LogRemote($"hook   key=0x{key:X2} {(down ? "down" : "up")} flags=0x{Marshal.ReadInt32(lParam, 8):X}");
+                        if (down)
                         {
+                            Interlocked.Exchange(ref _hookHandledAt, Environment.TickCount64);
                             press(key == WinPageDown ? RemoteKey.Next : RemoteKey.Previous);
                         }
                         return 1;      //swallow the key (down and up) so other apps don't get it
@@ -1283,14 +1308,16 @@ public class Program:Application
                 return CallNextHookEx(IntPtr.Zero, nCode, wParam, lParam);
             };
             _nativeCallbacks.Add(callback);
-            SetWindowsHookExW(WH_KEYBOARD_LL, callback, GetModuleHandleW(null), 0);
+            IntPtr hook = SetWindowsHookExW(WH_KEYBOARD_LL, callback, GetModuleHandleW(null), 0);
+            LogRemote(hook == IntPtr.Zero ? $"keyboard hook FAILED, error {Marshal.GetLastWin32Error()}" : "keyboard hook installed");
 
             //Raw Input says which keyboard a key came from, so the remote's b / Escape / Tab can be told apart
             //from the real keyboard's. (They still reach the app in front too: Windows can't block keys per keyboard.)
             const uint RIDEV_INPUTSINK = 0x100;
             IntPtr sink = CreateWindowExW(0, "STATIC", null, 0, 0, 0, 0, 0, new IntPtr(-3), IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
             RawInputDevice keyboards = new RawInputDevice() { UsagePage = 1, Usage = 6, Flags = RIDEV_INPUTSINK, Target = sink };
-            RegisterRawInputDevices(new[] { keyboards }, 1, (uint)Marshal.SizeOf<RawInputDevice>());
+            bool registered = RegisterRawInputDevices(new[] { keyboards }, 1, (uint)Marshal.SizeOf<RawInputDevice>());
+            LogRemote(registered ? "raw input registered" : $"raw input FAILED, error {Marshal.GetLastWin32Error()}");
 
             Dictionary<IntPtr, bool> isRemote = new Dictionary<IntPtr, bool>();
             HashSet<ushort> held = new HashSet<ushort>();       //keys of the remote that are down (held keys repeat)
@@ -1301,7 +1328,7 @@ public class Program:Application
                 if (message.Message == WM_INPUT)
                 {
                     try { HandleWindowsRawKey(message.LParam, isRemote, held, press); }
-                    catch (Exception) { }
+                    catch (Exception ex) { LogRemote($"raw input error: {ex.Message}"); }
                 }
                 DispatchMessageW(ref message);
             }
@@ -1325,20 +1352,33 @@ public class Program:Application
         IntPtr device = IntPtr.Size == 8 ? (IntPtr)BitConverter.ToInt64(data, 8) : BitConverter.ToInt32(data, 8);
         ushort flags = BitConverter.ToUInt16(data, (int)headerSize + 2);
         ushort key = BitConverter.ToUInt16(data, (int)headerSize + 6);
-        if (key != VK_B && key != VK_ESCAPE && key != VK_TAB) return;
+        if (key != VK_B && key != VK_ESCAPE && key != VK_TAB && key != WinPageDown && key != WinPageUp) return;
 
         if (!isRemote.TryGetValue(device, out bool remote))
         {
             remote = IsWindowsRemote(device);
             isRemote[device] = remote;
         }
+        bool released = (flags & 1) != 0;
+        LogRemote($"raw    key=0x{key:X2} {(released ? "up" : "down")} remote={remote} device=0x{device:X}");
         if (!remote) return;
 
-        bool released = (flags & 1) != 0;
         if (released) { held.Remove(key); return; }
         if (!held.Add(key)) return;      //still held from before: the key repeating
 
-        press(key == VK_B ? RemoteKey.HoldNext : key == VK_ESCAPE ? RemoteKey.HoldPrevious : RemoteKey.Select);
+        switch (key)
+        {
+            case VK_B: press(RemoteKey.HoldNext); break;
+            case VK_ESCAPE: press(RemoteKey.HoldPrevious); break;
+            case VK_TAB: press(RemoteKey.Select); break;
+            default:
+                //normally the hook already took Page Down / Page Up; only act if it didn't just now
+                if (Environment.TickCount64 - Interlocked.Read(ref _hookHandledAt) > 300)
+                {
+                    press(key == WinPageDown ? RemoteKey.Next : RemoteKey.Previous);
+                }
+                break;
+        }
     }
 
     /// <summary>True if the keyboard's product name contains "Present" (e.g. "Wireless Present Keyboard").</summary>
