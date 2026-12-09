@@ -17,7 +17,7 @@ So far it has been tested on **Fedora 45 Workstation**, **Ubuntu 24.04 LTS** and
 ## What it does
 
 - Pick tonight's singers from a saved list and shuffle the order (Fisher–Yates shuffle).
-- **Next / Previous** move through the turns; the current singer is highlighted in a scrollable list.
+- **Next / Previous** move through the turns; the current singer is highlighted in a scrollable list, which scrolls by itself to keep the highlight on screen when Next or Previous is used (button or remote).
 - **Presentation remote** (keyboards named "…Present…", e.g. "Wireless Present Keyboard"), whether or not KaraoQueue is the focused window:
   - down = **Next**, up = **Previous** (the button flashes as if clicked)
   - hold down = **Add** menu, hold up = **Remove** menu (the remote itself decides how long a hold is, about 1–2 s)
