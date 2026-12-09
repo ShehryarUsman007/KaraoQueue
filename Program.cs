@@ -1094,8 +1094,15 @@ public class Program:Application
             }
             else if (OperatingSystem.IsLinux())
             {
-                if (LinuxCanReadRemote()) StartLinuxRemoteReader(press);
-                else _ = StartLinuxShortcutsAsync(press);
+                if (LinuxCanReadRemote())
+                {
+                    StartLinuxRemoteReader(press);
+                }
+                else
+                {
+                    _ = StartLinuxShortcutsAsync(press);
+                    OfferRemotePermission(press);      //e.g. the AppImage, which can't install the udev rule itself
+                }
             }
         }
         catch (Exception ex)
@@ -1623,6 +1630,93 @@ public class Program:Application
             return LinuxRemoteDevices().Any(device => { int fd = LinuxOpen(device, 0x80000); if (fd < 0) return false; LinuxClose(fd); return true; });
         }
         catch (Exception) { return false; }
+    }
+
+    //same as packaging/70-karaoqueue-remote.rules (installed by the .rpm/.deb)
+    private const string RemoteUdevRule =
+        "# KaraoQueue: lets the logged-in user read presentation remotes (keyboards named \"...Present...\") directly,\n" +
+        "# so the remote's buttons control KaraoQueue without taking any keys from the real keyboard.\n" +
+        "SUBSYSTEM==\"input\", KERNEL==\"event*\", ATTRS{name}==\"*[Pp]resent*\", TAG+=\"uaccess\"\n";
+
+    /// <summary>
+    /// Without the udev rule (AppImage, or run from the build folder): once a remote is plugged in, offer to install
+    /// the rule with the system's password prompt (pkexec). Afterwards the remote is read directly, as with the .rpm/.deb.
+    /// </summary>
+    private void OfferRemotePermission(Action<RemoteKey> press)
+    {
+        if (!_settings.AskRemotePermission) return;
+
+        DispatcherTimer check = new DispatcherTimer() { Interval = TimeSpan.FromSeconds(2) };
+        check.Tick += (_, _) =>
+        {
+            if (_menuOpen) return;      //wait until no menu is open
+            bool remoteFound;
+            try { remoteFound = LinuxRemoteDevices().Any(); }
+            catch (Exception) { remoteFound = false; }
+            if (!remoteFound) return;
+            check.Stop();
+
+            TextBlock message = new TextBlock()
+            {
+                Text = "A presentation remote is plugged in.\n\n" +
+                       "To use all its buttons (hold for Add/Remove, Tab to tick names) without taking keys from your keyboard, " +
+                       "KaraoQueue needs permission to read it. This asks for your password once.\n\n" +
+                       "Without it, only the remote's down/up buttons work.",
+                FontSize = 18,
+                MaxWidth = 500,
+                TextWrapping = TextWrapping.Wrap,
+                Foreground = new SolidColorBrush(Colors.White),
+            };
+            ShowMenu("Presentation Remote", message,
+                ("Allow", () => _ = InstallRemoteRuleAsync(press)),
+                ("Don't ask again", () => { _settings.AskRemotePermission = false; _settings.Save(); }),
+                ("Not now", () => { }));
+        };
+        check.Start();
+    }
+
+    /// <summary>Install the udev rule as root through pkexec, then start reading the remote.</summary>
+    private async Task InstallRemoteRuleAsync(Action<RemoteKey> press)
+    {
+        string result;
+        try
+        {
+            //the rule is passed as an argument ($1), so nothing in it is run as a command
+            ProcessStartInfo start = new ProcessStartInfo("pkexec")
+            {
+                ArgumentList =
+                {
+                    "/bin/sh", "-c",
+                    "printf '%s' \"$1\" > /etc/udev/rules.d/70-karaoqueue-remote.rules && " +
+                    "udevadm control --reload-rules && udevadm trigger --subsystem-match=input --action=change",
+                    "sh", RemoteUdevRule,
+                },
+            };
+            using Process process = Process.Start(start)!;
+            await process.WaitForExitAsync();
+            if (process.ExitCode == 0)
+            {
+                StartLinuxRemoteReader(press);      //picks the remote up within a couple of seconds
+                return;
+            }
+            result = process.ExitCode == 126 || process.ExitCode == 127
+                ? "The password prompt was closed, so nothing was changed."
+                : $"Installing the permission failed (code {process.ExitCode}).";
+        }
+        catch (Exception ex)
+        {
+            result = $"Couldn't ask for the password:\n{ex.Message}";
+        }
+
+        TextBlock message = new TextBlock()
+        {
+            Text = result + "\n\nIt will be offered again next time KaraoQueue starts.",
+            FontSize = 18,
+            MaxWidth = 500,
+            TextWrapping = TextWrapping.Wrap,
+            Foreground = new SolidColorBrush(Colors.White),
+        };
+        ShowMenu("Presentation Remote", message, ("OK", () => { }));
     }
 
     /// <summary>

@@ -1,4 +1,4 @@
-using Windows.UI;
+﻿using Windows.UI;
 
 namespace Singer_Selector;
 
@@ -37,6 +37,9 @@ public class AppSettings
 
     //whether the Add menu has a Shuffle button (the first add of the night always shuffles)
     public bool ShowShuffle = false;
+
+    //Linux: whether to offer to install the presentation remote permission (off after "Don't ask again")
+    public bool AskRemotePermission = true;
 
     //where the window was when the app was last closed (screen pixels, top-left corner); null = never saved
     public int? WindowX;
@@ -78,6 +81,7 @@ public class AppSettings
             if (bool.TryParse(parts[1], out bool on))
             {
                 if (key == "ShowShuffle") ShowShuffle = on;
+                else if (key == "AskRemotePermission") AskRemotePermission = on;
                 continue;
             }
 
@@ -128,6 +132,7 @@ public class AppSettings
             $"ButtonFontSize={ButtonFontSize}",
             $"NameFontSize={NameFontSize}",
             $"ShowShuffle={ShowShuffle}",
+            $"AskRemotePermission={AskRemotePermission}",
         };
         if (WindowX is int x && WindowY is int y)
         {
