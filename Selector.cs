@@ -51,7 +51,9 @@ public class Selector
     /// <summary>Default file location: %AppData%\KaraoQueue\singers.txt on Windows (~/.config/KaraoQueue on Linux).</summary>
     public static string DefaultFileName()
     {
-        string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        //Create: on Linux/macOS it would give "" while ~/.config doesn't exist yet (a new account), so the files
+        //would end up in whatever folder the app was started from
+        string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData, Environment.SpecialFolderOption.Create);
         string folder = Path.Combine(appData, "KaraoQueue");
         CopyOldData(Path.Combine(appData, "Singer_Selector"), folder);
         return Path.Combine(folder, "singers.txt");

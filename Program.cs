@@ -78,6 +78,8 @@ public class Program:Application
             this.HorizontalAlignment = HorizontalAlignment.Stretch;
             this.VerticalAlignment = VerticalAlignment.Stretch;
             this.BorderThickness = new Thickness(2);
+            //the remote's Tab also reaches the window: it mustn't move a focus outline between the buttons
+            this.IsTabStop = false;
             this.CornerRadius = new CornerRadius(8);
             this.FontSize = fontSize;
             SetTextColor(textColor);
@@ -703,6 +705,8 @@ public class Program:Application
         _menuRows = new List<(Border, CheckBox)>();
         void AddRow(CheckBox box)
         {
+            //the remote's Tab also reaches the window: only the coloured row is a cursor, no focus outline on a name
+            box.IsTabStop = false;
             Border row = new Border() { Child = box, CornerRadius = new CornerRadius(4), Padding = new Thickness(6, 0, 6, 0) };
             _menuRows.Add((row, box));
             list.Children.Add(row);
@@ -717,6 +721,7 @@ public class Program:Application
         }
         _menuCursor = Math.Min(1, _menuRows.Count - 1);     //start on the first name
         _menuCursorShown = false;
+        _menuMoves.Clear();
 
         ScrollViewer scroll = new ScrollViewer() { Content = list };
         return (scroll, () => boxes.Where(b => b.IsChecked == true).Select(b => (string)b.Content).ToList());
@@ -1165,23 +1170,43 @@ public class Program:Application
         _menuRows[_menuCursor].row.StartBringIntoView();
     }
 
+    //The remote sends Tab about 0.6 s after it's pressed, but down/up straight away, so "Tab, then down" arrives as
+    //"down, then Tab". A Tab that arrives less than this long after a cursor move was pressed before that move.
+    //(Measured: Tab then down arrives 435-512 ms apart, down then Tab 702-708 ms apart.)
+    private const long RemoteTabLateMs = 600;
+    //cursor moves of the open check list: when each happened and the row the cursor was on before it
+    private readonly List<(long time, int from)> _menuMoves = new List<(long, int)>();
+
     private void MoveMenuCursor(int step)
     {
         if (_menuRows == null || _menuRows.Count == 0) return;
         //the first press only shows where the cursor is (e.g. after the menu was opened with the mouse)
-        if (_menuCursorShown) _menuCursor = Math.Clamp(_menuCursor + step, 0, _menuRows.Count - 1);
+        if (_menuCursorShown)
+        {
+            int from = _menuCursor;
+            _menuCursor = Math.Clamp(_menuCursor + step, 0, _menuRows.Count - 1);
+            if (_menuCursor != from) _menuMoves.Add((Environment.TickCount64, from));
+        }
         ShowMenuCursor();
     }
 
-    /// <summary>Tick or untick the row under the cursor ("Select all" ticks/unticks everyone, like clicking it).</summary>
+    /// <summary>
+    /// Tick or untick the row the cursor was on when Tab was pressed ("Select all" ticks/unticks everyone, like
+    /// clicking it). That's the row before any move that arrived less than RemoteTabLateMs before this Tab.
+    /// </summary>
     private void ToggleMenuRow()
     {
         if (_menuRows == null || _menuRows.Count == 0) return;
         if (!_menuCursorShown) { ShowMenuCursor(); return; }
 
-        CheckBox box = _menuRows[_menuCursor].box;
+        long pressedAfter = Environment.TickCount64 - RemoteTabLateMs;
+        int row = _menuCursor;
+        (long time, int from) firstLate = _menuMoves.FirstOrDefault(m => m.time > pressedAfter);
+        if (firstLate != default) row = firstLate.from;
+
+        CheckBox box = _menuRows[row].box;
         box.IsChecked = box.IsChecked != true;
-        if (_menuCursor == 0)
+        if (row == 0)
         {
             foreach ((Border _, CheckBox other) in _menuRows.Skip(1)) other.IsChecked = box.IsChecked;
         }
