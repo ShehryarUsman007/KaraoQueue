@@ -1056,7 +1056,7 @@ public class Program:Application
         Next,           //down button (Page Down)
         Previous,       //up button (Page Up)
         HoldNext,       //down button held (the remote sends "b")
-        HoldPrevious,   //up button held (the remote sends Escape)
+        HoldPrevious,   //up button held (the remote toggles: Shift+F5 one time, Escape the next, like slideshow start/end)
         Select,         //Tab button
     }
 
@@ -1371,7 +1371,7 @@ public class Program:Application
     private static void HandleWindowsRawKey(IntPtr rawInput, Dictionary<IntPtr, bool> isRemote, HashSet<ushort> held, Action<RemoteKey> press)
     {
         const uint RID_INPUT = 0x10000003;
-        const ushort VK_TAB = 0x09, VK_ESCAPE = 0x1B, VK_B = 0x42;
+        const ushort VK_TAB = 0x09, VK_ESCAPE = 0x1B, VK_B = 0x42, VK_F5 = 0x74;
         uint headerSize = (uint)(8 + 2 * IntPtr.Size);     //RAWINPUTHEADER: type, size, device handle, wParam
 
         uint size = 0;
@@ -1383,7 +1383,7 @@ public class Program:Application
         IntPtr device = IntPtr.Size == 8 ? (IntPtr)BitConverter.ToInt64(data, 8) : BitConverter.ToInt32(data, 8);
         ushort flags = BitConverter.ToUInt16(data, (int)headerSize + 2);
         ushort key = BitConverter.ToUInt16(data, (int)headerSize + 6);
-        if (key != VK_B && key != VK_ESCAPE && key != VK_TAB && key != WinPageDown && key != WinPageUp) return;
+        if (key != VK_B && key != VK_ESCAPE && key != VK_F5 && key != VK_TAB && key != WinPageDown && key != WinPageUp) return;
 
         if (!isRemote.TryGetValue(device, out bool remote))
         {
@@ -1400,7 +1400,8 @@ public class Program:Application
         switch (key)
         {
             case VK_B: press(RemoteKey.HoldNext); break;
-            case VK_ESCAPE: press(RemoteKey.HoldPrevious); break;
+            case VK_ESCAPE:
+            case VK_F5: press(RemoteKey.HoldPrevious); break;      //Shift comes along with F5; it's ignored
             case VK_TAB: press(RemoteKey.Select); break;
             default:
                 //Windows doesn't call the hook while KaraoQueue's own window is in front, and the window doesn't get the
@@ -1599,7 +1600,7 @@ public class Program:Application
         Thread thread = new Thread(() =>
         {
             const uint SeizeDevice = 1, KeyboardPage = 7;
-            const uint UsageB = 0x05, UsageEscape = 0x29, UsageTab = 0x2B, UsagePageUp = 0x4B, UsagePageDown = 0x4E;
+            const uint UsageB = 0x05, UsageEscape = 0x29, UsageTab = 0x2B, UsageF5 = 0x3E, UsagePageUp = 0x4B, UsagePageDown = 0x4E;
             IOHIDRequestAccess(1);     //1 = listen to input: shows the Input Monitoring prompt
 
             IntPtr coreFoundation = NativeLibrary.Load(CoreFoundation);
@@ -1627,7 +1628,8 @@ public class Program:Application
                     switch (IOHIDElementGetUsage(element))
                     {
                         case UsageB: press(RemoteKey.HoldNext); break;
-                        case UsageEscape: press(RemoteKey.HoldPrevious); break;
+                        case UsageEscape:
+                        case UsageF5: press(RemoteKey.HoldPrevious); break;
                         case UsageTab: press(RemoteKey.Select); break;
                         //not seized: the key tap already handles Page Down / Page Up
                         case UsagePageDown when seized: press(RemoteKey.Next); break;
@@ -1827,7 +1829,7 @@ public class Program:Application
 
     private static void ReadLinuxRemote(int fd, string device, HashSet<string> reading, Action<RemoteKey> press)
     {
-        const int EV_KEY = 1, KEY_ESC = 1, KEY_TAB = 15, KEY_B = 48, KEY_PAGEUP = 104, KEY_PAGEDOWN = 109;
+        const int EV_KEY = 1, KEY_ESC = 1, KEY_TAB = 15, KEY_B = 48, KEY_F5 = 63, KEY_PAGEUP = 104, KEY_PAGEDOWN = 109;
         byte[] inputEvent = new byte[24];      //struct input_event: time (16 bytes), type, code, value
         while (LinuxRead(fd, inputEvent, inputEvent.Length) == inputEvent.Length)
         {
@@ -1840,7 +1842,8 @@ public class Program:Application
                 case KEY_PAGEDOWN: press(RemoteKey.Next); break;
                 case KEY_PAGEUP: press(RemoteKey.Previous); break;
                 case KEY_B: press(RemoteKey.HoldNext); break;
-                case KEY_ESC: press(RemoteKey.HoldPrevious); break;
+                case KEY_ESC:
+                case KEY_F5: press(RemoteKey.HoldPrevious); break;      //Shift comes along with F5; it's ignored
                 case KEY_TAB: press(RemoteKey.Select); break;
             }
         }
